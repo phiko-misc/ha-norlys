@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 import logging
 import math
 from typing import Any, TypeVar
@@ -184,7 +184,7 @@ class SyncEngine:
         tz: ZoneInfo,
         run_blocking: RunBlocking,
         *,
-        now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
         full_check_days: int = 30,
         on_change: Callable[[CommitStats | None], None] | None = None,
         on_auth_failed: Callable[[], None] | None = None,
@@ -389,7 +389,7 @@ class SyncEngine:
                     return
                 except asyncio.CancelledError:
                     raise
-                except Exception:  # noqa: BLE001 - keep the worker alive
+                except Exception:
                     _LOGGER.exception("Unexpected error in background sync")
                     self.status.last_background_error = "unexpected"
                     worked = False
@@ -434,7 +434,7 @@ class SyncEngine:
                 lambda: self.archive.create_job(
                     KIND_DISCOVERY,
                     now,
-                    from_utc=datetime(IMPORT_FLOOR_YEAR, 1, 1, tzinfo=timezone.utc),
+                    from_utc=datetime(IMPORT_FLOOR_YEAR, 1, 1, tzinfo=UTC),
                     to_utc=now,
                 )
             )
@@ -461,7 +461,7 @@ class SyncEngine:
                         KIND_PROBE,
                         now,
                         window_key=next_window,
-                        from_utc=datetime(IMPORT_FLOOR_YEAR, 1, 1, tzinfo=timezone.utc),
+                        from_utc=datetime(IMPORT_FLOOR_YEAR, 1, 1, tzinfo=UTC),
                         to_utc=start,
                     )
                 )
@@ -738,13 +738,10 @@ class SyncEngine:
             await self._run(lambda: self.archive.mark_missing(charge_id, now))
             payload = None
         except MontaRateLimitError as err:
-            self.status.rate_limited_until = now + timedelta(seconds=err.retry_after)
+            retry_at = now + timedelta(seconds=err.retry_after)
+            self.status.rate_limited_until = retry_at
             self._record_error(ERROR_RATE_LIMITED, now)
-            await self._run(
-                lambda: self.archive.schedule_open_check(
-                    charge_id, now + timedelta(seconds=err.retry_after)
-                )
-            )
+            await self._run(lambda: self.archive.schedule_open_check(charge_id, retry_at))
             return True
         except (MontaConnectionError, MontaApiError) as err:
             self._record_error(

@@ -6,13 +6,13 @@ from collections.abc import Generator
 from decimal import Decimal
 from unittest.mock import AsyncMock, patch
 
-import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.util import dt as dt_util
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.norlys_public_charging import archive_path

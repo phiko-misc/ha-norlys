@@ -75,7 +75,10 @@ const STRINGS = {
     missing: "ikke længere i API",
     no_sessions: "Ingen ladninger i denne måned.",
     back: "Tilbage til oversigten",
-    plan: "Abonnement",
+    plan: "Abonnementstype",
+    with_energy: "med energi",
+    with_zero: "med 0 kWh",
+    unknown_energy: "ukendt energi",
     eligibility_missing: "Dækning ikke bekræftet",
     crossed_at: "Pakken opbrugt",
     settings_hint: "Vilkår, energitillæg, gebyrer og faktura ændres under Indstillinger → Enheder og tjenester → Norlys Opladning → Konfigurér.",
@@ -189,6 +192,9 @@ const STRINGS = {
     no_sessions: "No sessions in this month.",
     back: "Back to overview",
     plan: "Plan",
+    with_energy: "with energy",
+    with_zero: "with 0 kWh",
+    unknown_energy: "unknown energy",
     eligibility_missing: "Coverage not confirmed",
     crossed_at: "Package used up",
     settings_hint: "Terms, energy surcharge, fees and invoice are changed under Settings → Devices & services → Norlys Opladning → Configure.",
@@ -629,7 +635,7 @@ class NorlysPublicChargingPanel extends HTMLElement {
           )})</span>`
         : "–";
     const rows = [
-      [this._t("sessions"), `${m.session_count} <span class="muted">(${m.positive_count} &gt; 0 kWh, ${m.zero_count} × 0 kWh)</span>`],
+      [this._t("sessions"), `${m.session_count} <span class="muted">(${m.positive_count} ${this._t("with_energy")}, ${m.zero_count} ${this._t("with_zero")}${m.unknown_energy_count ? `, ${m.unknown_energy_count} ${this._t("unknown_energy")}` : ""})</span>`],
       [this._t("energy"), this._kwh(m.energy_kwh)],
       [this._t("recorded_price"), this._dkk(m.recorded_price_dkk)],
       [

@@ -5,12 +5,12 @@ from __future__ import annotations
 from datetime import timedelta
 from pathlib import Path
 
-import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.norlys_public_charging import archive_path
@@ -281,4 +281,4 @@ async def test_remove_entry_deletes_tokens_but_keeps_archive(
     assert await hass.config_entries.async_remove(config_entry.entry_id)
     await hass.async_block_till_done()
     assert f"{DOMAIN}.tokens.{config_entry.entry_id}" not in hass_storage
-    assert path.exists()
+    assert await hass.async_add_executor_job(path.exists)

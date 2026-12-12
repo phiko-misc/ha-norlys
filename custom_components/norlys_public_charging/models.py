@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 import hashlib
 import json
@@ -45,15 +45,15 @@ def parse_datetime(value: Any) -> datetime | None:
         return None
     if result.tzinfo is None:
         # Monta documents UTC timestamps; treat naive values as UTC.
-        result = result.replace(tzinfo=timezone.utc)
-    return result.astimezone(timezone.utc)
+        result = result.replace(tzinfo=UTC)
+    return result.astimezone(UTC)
 
 
 def format_datetime(value: datetime | None) -> str | None:
     """Format an aware datetime as a sortable ISO 8601 UTC string."""
     if value is None:
         return None
-    return value.astimezone(timezone.utc).isoformat(timespec="microseconds")
+    return value.astimezone(UTC).isoformat(timespec="microseconds")
 
 
 def _currency(payload: Mapping[str, Any]) -> str | None:

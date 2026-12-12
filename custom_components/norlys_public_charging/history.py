@@ -8,7 +8,7 @@ receives the whole archive.
 from __future__ import annotations
 
 import csv
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import io
 from typing import Any
@@ -35,7 +35,7 @@ DIALECTS = (DIALECT_STANDARD, DIALECT_DANISH)
 # Cells starting with these characters can be interpreted as formulas by
 # spreadsheet programs (CSV injection).
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
-_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def dec(value: Decimal | None) -> str | None:

@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 import re
 from typing import Final
@@ -161,7 +161,7 @@ def month_bounds_utc(month: str, tz: ZoneInfo) -> tuple[datetime, datetime]:
     start_local = datetime(year, mon, 1, tzinfo=tz)
     next_year, next_mon = parse_month(add_months(month, 1))
     end_local = datetime(next_year, next_mon, 1, tzinfo=tz)
-    return start_local.astimezone(timezone.utc), end_local.astimezone(timezone.utc)
+    return start_local.astimezone(UTC), end_local.astimezone(UTC)
 
 
 def month_range(first: str, last: str) -> list[str]:

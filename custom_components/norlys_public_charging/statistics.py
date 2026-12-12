@@ -16,7 +16,7 @@ and the sensors remain the place where data limitations are shown.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 import hashlib
 import logging
@@ -62,7 +62,7 @@ def _prepare(archive: Archive) -> dict[str, Any] | None:
         kwh, dkk = by_hour.get(hour, (Decimal(0), Decimal(0)))
         energy_sum += kwh
         price_sum += dkk
-        start = datetime.fromtimestamp(hour, timezone.utc)
+        start = datetime.fromtimestamp(hour, UTC)
         energy_rows.append({"start": start, "state": float(kwh), "sum": float(energy_sum)})
         price_rows.append({"start": start, "state": float(dkk), "sum": float(price_sum)})
     return {

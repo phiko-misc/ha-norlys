@@ -12,7 +12,6 @@ from functools import partial
 from http import HTTPStatus
 
 from aiohttp import web
-
 from homeassistant.components.http import KEY_HASS, KEY_HASS_USER, HomeAssistantView
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.util import dt as dt_util

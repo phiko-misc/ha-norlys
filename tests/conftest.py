@@ -6,8 +6,8 @@ from collections.abc import Generator
 from typing import Any
 from unittest.mock import patch
 
-import pytest
 from homeassistant.core import HomeAssistant
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.norlys_public_charging import ratelimit

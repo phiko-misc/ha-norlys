@@ -79,7 +79,7 @@ class Env:
     async def drain(self, max_steps: int = 5000) -> int:
         """Run background steps until there is nothing left to do."""
         for step in range(max_steps):
-            if not await self.engine._step():  # noqa: SLF001
+            if not await self.engine._step():
                 return step
         raise AssertionError("background work did not finish")
 
@@ -229,7 +229,7 @@ async def test_import_many_years_with_bounded_requests(env: Env) -> None:
 async def test_import_resumes_after_restart(env: Env) -> None:
     added = _history(env.server, utc(2026, 9, 1), 3, 230)  # 3 pages per month
     for _ in range(3):  # discovery + first two pages of the newest month
-        await env.engine._step()  # noqa: SLF001
+        await env.engine._step()
     assert await env.count() == 0  # nothing committed before a window is complete
     jobs = await run_blocking(env.archive.active_jobs)
     assert any(job.next_page == 2 for job in jobs)
@@ -245,24 +245,24 @@ async def test_import_resumes_after_restart(env: Env) -> None:
 
 async def test_import_restarts_window_on_duplicate_ids(env: Env) -> None:
     added = _history(env.server, utc(2026, 11, 1), 1, 150)
-    original = env.server._charges  # noqa: SLF001
+    original = env.server._charges
     state = {"done": False}
 
     def duplicating(params: dict[str, Any]):  # type: ignore[no-untyped-def]
         response = original(params)
         if params.get("page") == 1 and params.get("perPage") == 100 and not state["done"]:
             state["done"] = True
-            body = response._text  # noqa: SLF001
+            body = response._text
             first_page = original({**params, "page": 0})
             # Replace page 1 by a copy of page 0 items (same ids twice), keep meta.
             import json
 
             data = json.loads(body)
-            data["data"] = json.loads(first_page._text)["data"][: len(data["data"])]  # noqa: SLF001
-            response._text = json.dumps(data)  # noqa: SLF001
+            data["data"] = json.loads(first_page._text)["data"][: len(data["data"])]
+            response._text = json.dumps(data)
         return response
 
-    env.server._charges = duplicating  # type: ignore[method-assign]  # noqa: SLF001
+    env.server._charges = duplicating  # type: ignore[method-assign]
     await env.drain()
     assert state["done"]
     assert await env.count() == 0  # the inconsistent pass was not committed
@@ -274,13 +274,13 @@ async def test_import_restarts_window_on_duplicate_ids(env: Env) -> None:
 
 async def test_background_429_defers_without_spinning(env: Env) -> None:
     _history(env.server, utc(2026, 11, 1), 1, 5)
-    await env.engine._step()  # discovery  # noqa: SLF001
+    await env.engine._step()  # discovery
     env.server.inject("/charges", status=429, body={"message": "slow"}, headers={"Retry-After": "120"})
-    assert await env.engine._step()  # noqa: SLF001
+    assert await env.engine._step()
     assert env.engine.status.rate_limited_until == utc(2026, 11, 20, 12, 2)
     requests_before = len(env.server.requests)
     # Until the pause is over, no job is due: the worker idles instead of polling.
-    assert not await env.engine._step()  # noqa: SLF001
+    assert not await env.engine._step()
     assert len(env.server.requests) == requests_before
     earliest = await run_blocking(env.archive.earliest_not_before)
     assert earliest == utc(2026, 11, 20, 12, 2)
@@ -291,11 +291,11 @@ async def test_background_429_defers_without_spinning(env: Env) -> None:
 
 async def test_background_network_errors_back_off(env: Env) -> None:
     _history(env.server, utc(2026, 11, 1), 1, 5)
-    await env.engine._step()  # noqa: SLF001
+    await env.engine._step()
     env.server.inject("/charges", exception=connection_error())
-    await env.engine._step()  # noqa: SLF001
+    await env.engine._step()
     assert env.engine.status.last_background_error == "connection"
-    assert not await env.engine._step()  # backing off  # noqa: SLF001
+    assert not await env.engine._step()  # backing off
     env.clock.advance(minutes=2)
     await env.drain()
     assert await env.count() == 5

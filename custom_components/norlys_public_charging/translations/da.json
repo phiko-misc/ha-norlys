@@ -25,7 +25,7 @@
         },
         "data_description": {
           "plan_name": "Kun til visning, fx Oplad Ude 15.",
-          "included_kwh": "Decimalkomma eller -punktum. Ubrugte kWh overføres ikke.",
+          "included_kwh": "Decimalkomma eller -punktum. Beregningen overfører ikke ubrugte kWh til næste måned.",
           "subscription_dkk": "Startværdi fra din aftale; kan ændres senere fra en given måned.",
           "valid_from": "Vilkår gælder altid hele kalendermåneder. Der beregnes ingen pro rata.",
           "eligibility_confirmed": "Uden denne bekræftelse beregnes ingen pakke- eller merudgift (status: ubestemt)."
@@ -105,7 +105,7 @@
         },
         "data_description": {
           "plan_name": "Kun til visning, fx Oplad Ude 15.",
-          "included_kwh": "Decimalkomma eller -punktum. Ubrugte kWh overføres ikke.",
+          "included_kwh": "Decimalkomma eller -punktum. Beregningen overfører ikke ubrugte kWh til næste måned.",
           "subscription_dkk": "Startværdi fra din aftale; kan ændres senere fra en given måned.",
           "valid_from": "Vilkår gælder altid hele kalendermåneder. Der beregnes ingen pro rata.",
           "eligibility_confirmed": "Uden denne bekræftelse beregnes ingen pakke- eller merudgift (status: ubestemt).",

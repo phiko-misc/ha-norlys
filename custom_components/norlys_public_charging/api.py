@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from email.utils import parsedate_to_datetime
 import functools
@@ -260,7 +260,7 @@ def parse_charges_page(body: Any) -> ChargesPage:
 
 def format_api_datetime(value: datetime) -> str:
     """Format as documented: ``yyyy-MM-ddTHH:mm:ssZ`` (UTC, whole seconds)."""
-    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def parse_retry_after(value: str | None, now: datetime | None = None) -> float:
@@ -277,8 +277,8 @@ def parse_retry_after(value: str | None, now: datetime | None = None) -> float:
                 when = None
             if when is not None:
                 if when.tzinfo is None:
-                    when = when.replace(tzinfo=timezone.utc)
-                seconds = (when - (now or datetime.now(timezone.utc))).total_seconds()
+                    when = when.replace(tzinfo=UTC)
+                seconds = (when - (now or datetime.now(UTC))).total_seconds()
     if seconds is None or seconds != seconds:  # NaN check
         seconds = DEFAULT_RETRY_AFTER_SECONDS
     return float(min(max(seconds, 1.0), MAX_RETRY_AFTER_SECONDS))
@@ -302,7 +302,7 @@ class MontaClient:
         tokens: TokenState | None = None,
         on_tokens_updated: Callable[[TokenState | None], Awaitable[None]] | None = None,
         base_url: str = API_BASE_URL,
-        now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         """Initialize the client."""
         self._session = session

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -99,7 +99,7 @@ def surcharge(month: str, rate: str, status: str = "published") -> dict[str, Ene
 
 def utc(*args: int) -> datetime:
     """Aware UTC datetime."""
-    return datetime(*args, tzinfo=timezone.utc)
+    return datetime(*args, tzinfo=UTC)
 
 
 async def run_blocking(func: Callable[..., Any], *args: Any) -> Any:

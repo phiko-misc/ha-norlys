@@ -8,8 +8,6 @@ from functools import partial
 import logging
 from typing import Any
 
-import voluptuous as vol
-
 from homeassistant.config_entries import (
     ConfigEntryState,
     ConfigFlow,
@@ -31,6 +29,7 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 from homeassistant.util import dt as dt_util
+import voluptuous as vol
 
 from .api import (
     MontaAuthError,
@@ -228,7 +227,7 @@ class NorlysConfigFlow(ConfigFlow, domain=DOMAIN):
             )
         except InvalidCredentials as err:
             return None, {"base": err.error}
-        except Exception:  # noqa: BLE001
+        except Exception:
             _LOGGER.exception("Unexpected error while validating Monta credentials")
             return None, {"base": "unknown"}
         return account_key_for(user_id), {}
@@ -256,7 +255,7 @@ class NorlysConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def _async_after_credentials(self) -> ConfigFlowResult:
-        from . import archive_path  # noqa: PLC0415 - avoid import cycle at load
+        from . import archive_path
 
         assert self._account_key is not None
         path = archive_path(self.hass, self._account_key)

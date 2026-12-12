@@ -25,7 +25,7 @@
         },
         "data_description": {
           "plan_name": "For display only, e.g. Oplad Ude 15.",
-          "included_kwh": "Decimal comma or point. Unused kWh are not carried over.",
+          "included_kwh": "Decimal comma or point. The calculation does not carry unused kWh over to the next month.",
           "subscription_dkk": "Initial value from your agreement; can be changed later from a given month.",
           "valid_from": "Terms always apply to whole calendar months. No pro rata is calculated.",
           "eligibility_confirmed": "Without this confirmation, no package or extra cost is calculated (status: undetermined)."
@@ -105,7 +105,7 @@
         },
         "data_description": {
           "plan_name": "For display only, e.g. Oplad Ude 15.",
-          "included_kwh": "Decimal comma or point. Unused kWh are not carried over.",
+          "included_kwh": "Decimal comma or point. The calculation does not carry unused kWh over to the next month.",
           "subscription_dkk": "Initial value from your agreement; can be changed later from a given month.",
           "valid_from": "Terms always apply to whole calendar months. No pro rata is calculated.",
           "eligibility_confirmed": "Without this confirmation, no package or extra cost is calculated (status: undetermined).",

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -39,7 +39,6 @@ from custom_components.norlys_public_charging.billing import (
     terms_for_month,
     to_decimal,
 )
-
 from custom_components.norlys_public_charging.models import parse_charge
 
 from .fake_monta import make_charge
@@ -90,7 +89,7 @@ def test_november_oplad_ude_15() -> None:
     assert result.fees_dkk is None
     assert result.extra_cost_dkk == Decimal("1151.87")
     assert result.total_estimate_dkk == Decimal("1650.87")
-    assert result.quota_crossed_at == datetime(2026, 11, 19, 13, 47, 27, tzinfo=timezone.utc)
+    assert result.quota_crossed_at == datetime(2026, 11, 19, 13, 47, 27, tzinfo=UTC)
     assert result.status == STATUS_OK
     assert result.issues == []
 

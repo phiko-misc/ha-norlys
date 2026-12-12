@@ -20,7 +20,7 @@ import asyncio
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 import functools
 import json
@@ -30,7 +30,7 @@ import shutil
 import sqlite3
 import threading
 import time
-from typing import Any, ParamSpec, TypeVar
+from typing import Any
 
 from .billing import (
     FINAL_STATE,
@@ -81,9 +81,6 @@ JOB_PRIORITY: dict[str, int] = {
     KIND_FULL_CHECK: 5,
 }
 
-P = ParamSpec("P")
-R = TypeVar("R")
-
 
 class ArchiveError(Exception):
     """Base archive error."""
@@ -112,7 +109,7 @@ def _assert_not_in_event_loop() -> None:
     )
 
 
-def _reader(func: Callable[P, R]) -> Callable[P, R]:
+def _reader[**P, R](func: Callable[P, R]) -> Callable[P, R]:
     @functools.wraps(func)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
         self = args[0]
@@ -125,7 +122,7 @@ def _reader(func: Callable[P, R]) -> Callable[P, R]:
     return wrapper
 
 
-def _writer(func: Callable[P, R]) -> Callable[P, R]:
+def _writer[**P, R](func: Callable[P, R]) -> Callable[P, R]:
     @functools.wraps(func)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
         self = args[0]
@@ -429,8 +426,8 @@ def _row_to_stored(row: sqlite3.Row) -> StoredCharge:
     covered = row["covered"]
     return StoredCharge(
         record=_row_to_record(row),
-        first_seen_at=parse_datetime(row["first_seen_at"]) or datetime.now(timezone.utc),
-        last_seen_at=parse_datetime(row["last_seen_at"]) or datetime.now(timezone.utc),
+        first_seen_at=parse_datetime(row["first_seen_at"]) or datetime.now(UTC),
+        last_seen_at=parse_datetime(row["last_seen_at"]) or datetime.now(UTC),
         missing_since=parse_datetime(row["missing_since"]),
         covered=None if covered is None else bool(covered),
         coverage_note=row["coverage_note"],
@@ -456,8 +453,8 @@ def _row_to_job(row: sqlite3.Row) -> JobRow:
         errors=row["errors"],
         last_error=row["last_error"],
         not_before=parse_datetime(row["not_before"]),
-        created_at=parse_datetime(row["created_at"]) or datetime.now(timezone.utc),
-        updated_at=parse_datetime(row["updated_at"]) or datetime.now(timezone.utc),
+        created_at=parse_datetime(row["created_at"]) or datetime.now(UTC),
+        updated_at=parse_datetime(row["updated_at"]) or datetime.now(UTC),
     )
 
 
@@ -545,7 +542,7 @@ class Archive:
                     conn.execute(statement)
                 conn.execute(f"PRAGMA user_version = {int(version)}")
                 if version == 1:
-                    now = _iso(datetime.now(timezone.utc))
+                    now = _iso(datetime.now(UTC))
                     conn.execute(
                         "INSERT INTO meta(key, value) VALUES (?, ?)",
                         ("account_key", json.dumps(self.account_key)),
@@ -1004,11 +1001,9 @@ class Archive:
             "FROM charges WHERE stopped_ts IS NULL AND state = ?)",
             (FINAL_STATE,),
         ).fetchone()
-        to_dt = (
-            lambda value: datetime.fromtimestamp(value, timezone.utc)
-            if value is not None
-            else None
-        )
+        def to_dt(value: float | None) -> datetime | None:
+            return datetime.fromtimestamp(value, UTC) if value is not None else None
+
         return to_dt(row[0]), to_dt(row[1])
 
     @_reader
@@ -1119,8 +1114,8 @@ class Archive:
         return {
             row["window_key"]: WindowRow(
                 window_key=row["window_key"],
-                from_utc=parse_datetime(row["from_utc"]) or datetime.now(timezone.utc),
-                to_utc=parse_datetime(row["to_utc"]) or datetime.now(timezone.utc),
+                from_utc=parse_datetime(row["from_utc"]) or datetime.now(UTC),
+                to_utc=parse_datetime(row["to_utc"]) or datetime.now(UTC),
                 verified_at=parse_datetime(row["verified_at"]),
                 verified_closed=bool(row["verified_closed"]),
                 item_count=row["item_count"],
@@ -1686,7 +1681,7 @@ class Archive:
         ).fetchall()
         return [
             AuditEntry(
-                changed_at=parse_datetime(row["changed_at"]) or datetime.now(timezone.utc),
+                changed_at=parse_datetime(row["changed_at"]) or datetime.now(UTC),
                 kind=row["kind"],
                 item_key=row["item_key"],
                 old_value=json.loads(row["old_value"]) if row["old_value"] else None,

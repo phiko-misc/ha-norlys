@@ -223,7 +223,7 @@ class NorlysCoordinator(DataUpdateCoordinator[NorlysData]):
                 return
             try:
                 await self.on_statistics()
-            except Exception:  # noqa: BLE001 - statistics are a convenience copy
+            except Exception:
                 _LOGGER.exception("Could not update long-term statistics")
 
     @callback

@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import voluptuous as vol
-
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+import voluptuous as vol
 
 from .const import ATTR_CONFIG_ENTRY_ID, DOMAIN, SERVICE_REQUEST_FULL_CHECK
 from .coordinator import NorlysConfigEntry
