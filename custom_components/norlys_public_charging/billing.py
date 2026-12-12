@@ -34,9 +34,12 @@ ZERO: Final = Decimal(0)
 
 MONTH_RE: Final = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
 
-# Monta charge states considered "finished" (no further energy delivery).
-# Unknown states with a stoppedAt are still counted, but flagged as not final.
-TERMINAL_STATES: Final = frozenset({"completed", "stopped", "failed", "error"})
+# Monta documents the states reserved, starting, charging, stopping, paused,
+# scheduled, stopped and completed. Only "completed" is treated as final.
+# Sessions in another state that already have a stoppedAt are still counted,
+# but flagged as not final (price/energy may still change).
+FINAL_STATE: Final = "completed"
+TERMINAL_STATES: Final = frozenset({FINAL_STATE})
 
 # Issue codes (stable identifiers, translated in the frontend)
 ISSUE_NO_TERMS: Final = "no_terms"
@@ -66,6 +69,7 @@ ALLOC_OVERAGE: Final = "overage"
 ALLOC_ZERO: Final = "zero_energy"
 ALLOC_UNDETERMINED: Final = "undetermined"
 ALLOC_NO_TERMS: Final = "no_terms"
+ALLOC_NOT_COVERED: Final = "not_covered"
 
 
 # ---------------------------------------------------------------------------
@@ -187,6 +191,9 @@ class BillingSession:
     state: str | None
     started_at: datetime | None = None
     created_at: datetime | None = None
+    # None: follows the month's terms; False: manually marked as not covered
+    # by the package (e.g. third-party charger); True: explicitly covered.
+    covered: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,6 +209,7 @@ class PlanTerms:
     included_kwh: Decimal
     subscription_dkk: Decimal
     eligibility_confirmed: bool
+    monthly_fees_dkk: Decimal | None = None
     term_id: int | None = None
     note: str | None = None
 
@@ -278,6 +286,9 @@ class MonthResult:
     included_remaining_kwh: Decimal | None = None
     overage_kwh: Decimal | None = None
     overage_cost_dkk: Decimal | None = None
+    not_covered_count: int = 0
+    not_covered_kwh: Decimal | None = ZERO
+    not_covered_cost_dkk: Decimal | None = ZERO
     surcharge: EnergySurcharge | None = None
     surcharge_dkk: Decimal | None = None
     subscription_dkk: Decimal | None = None
@@ -409,11 +420,44 @@ def calculate_month(
         result.status = STATUS_UNDETERMINED
         return result
 
+    # --- Sessions marked as not covered by the package --------------------
+    # (e.g. third-party chargers or roaming). They use no package kWh and
+    # their whole recorded price is counted as extra cost.
+    excluded = [s for s in [*ordered, *untimed] if s.covered is False]
+    covered_ordered = [s for s in ordered if s.covered is not False]
+    covered_untimed = [s for s in untimed if s.covered is not False]
+    not_covered_cost: Decimal | None = ZERO
+    not_covered_kwh: Decimal | None = ZERO
+    for session in excluded:
+        price = _dkk_price(session, None)
+        kwh = session.consumed_kwh
+        result.not_covered_count += 1
+        result.allocations[session.charge_id] = SessionAllocation(
+            session.charge_id, ALLOC_NOT_COVERED, ZERO, None, price
+        )
+        if not_covered_cost is not None:
+            not_covered_cost = None if price is None else not_covered_cost + price
+        if not_covered_kwh is not None:
+            not_covered_kwh = None if kwh is None or kwh < 0 else not_covered_kwh + kwh
+    result.not_covered_kwh = not_covered_kwh
+    result.not_covered_cost_dkk = (
+        round_money(not_covered_cost) if not_covered_cost is not None else None
+    )
+
+    covered_energy = ZERO
+    covered_complete = True
+    for session in [*covered_ordered, *covered_untimed]:
+        kwh = session.consumed_kwh
+        if kwh is None or kwh < 0:
+            covered_complete = False
+        else:
+            covered_energy += kwh
+
     # --- Package usage (independent of ordering) --------------------------
-    if result.energy_kwh is not None:
-        used: Decimal | None = min(result.energy_kwh, included)
-        result.overage_kwh = max(result.energy_kwh - included, ZERO)
-    elif energy_known >= included:
+    if covered_complete:
+        used: Decimal | None = min(covered_energy, included)
+        result.overage_kwh = max(covered_energy - included, ZERO)
+    elif covered_energy >= included:
         # Even with sessions of unknown energy the package is used up.
         used = included
         result.overage_kwh = None
@@ -424,12 +468,13 @@ def calculate_month(
     result.included_remaining_kwh = (included - used) if used is not None else None
 
     # --- Chronological allocation (determines the overage price) ----------
-    # Without a reliable order (a session lacks stoppedAt) the split of the
-    # package between sessions, and thus the overage price, is undetermined.
-    remaining: Decimal | None = included if not untimed else None
+    # Without a reliable order (a covered session lacks stoppedAt) the split
+    # of the package between sessions, and thus the overage price, is
+    # undetermined.
+    remaining: Decimal | None = included if not covered_untimed else None
     overage_cost_total: Decimal | None = ZERO
 
-    for session in ordered:
+    for session in covered_ordered:
         kwh = session.consumed_kwh
         price = _dkk_price(session, None)
         if kwh is not None and kwh < 0:
@@ -472,7 +517,7 @@ def calculate_month(
                 overage_cost_total += alloc.overage_cost
         result.allocations[session.charge_id] = alloc
 
-    for session in untimed:
+    for session in covered_untimed:
         result.allocations[session.charge_id] = SessionAllocation(
             session.charge_id, ALLOC_UNDETERMINED, None, None, None
         )
@@ -498,8 +543,12 @@ def calculate_month(
     _apply_extras(result, extras)
 
     # --- Totals (sum of rounded components) -------------------------------
-    if result.overage_cost_dkk is not None and result.surcharge_dkk is not None:
-        extra = result.overage_cost_dkk + result.surcharge_dkk
+    if (
+        result.overage_cost_dkk is not None
+        and result.surcharge_dkk is not None
+        and result.not_covered_cost_dkk is not None
+    ):
+        extra = result.overage_cost_dkk + result.surcharge_dkk + result.not_covered_cost_dkk
         if result.fees_dkk is not None:
             extra += result.fees_dkk
         result.extra_cost_dkk = extra
@@ -532,9 +581,15 @@ def _dkk_price(session: BillingSession, result: MonthResult | None) -> Decimal |
 
 def _apply_extras(result: MonthResult, extras: Mapping[str, MonthExtras] | None) -> None:
     info = (extras or {}).get(result.month)
+    fees: Decimal | None = None
+    if result.terms is not None and result.terms.monthly_fees_dkk is not None:
+        fees = result.terms.monthly_fees_dkk
+    if info is not None and info.fees_dkk is not None:
+        fees = (fees or ZERO) + info.fees_dkk
+    # Fees are only included when separately stated; otherwise None ("før gebyrer").
+    result.fees_dkk = round_money(fees) if fees is not None else None
     if info is None:
         return
-    result.fees_dkk = round_money(info.fees_dkk) if info.fees_dkk is not None else None
     result.invoiced_dkk = (
         round_money(info.invoiced_dkk) if info.invoiced_dkk is not None else None
     )

@@ -1,0 +1,775 @@
+"""Synchronisation engine: rolling updates and resumable background jobs.
+
+* Rolling sync (called by the coordinator every 15 minutes): one bounded
+  createdAt window (previous + current month), usually a single request.
+* Background worker (one task per config entry) runs short, rate-limited,
+  persisted jobs one request at a time:
+    - initial import, newest month first, until the discovered total is
+      reached (resumable after restart),
+    - gap repair for months that were never verified after they ended
+      (e.g. after long downtime),
+    - targeted checks of old, unfinished sessions via GET /charges/{id},
+    - a full check every N days or on request, one month per job.
+* Every pagination job uses a fixed fromDate/toDate, validates meta data on
+  every page, detects duplicate ids and only commits atomically when the
+  staged item count equals ``totalItemCount``. Problems restart the job; the
+  previous archive is kept untouched.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+import logging
+import math
+from typing import Any, TypeVar
+from zoneinfo import ZoneInfo
+
+from .api import (
+    ChargesPage,
+    MontaApiError,
+    MontaAuthError,
+    MontaBadRequestError,
+    MontaClient,
+    MontaConnectionError,
+    MontaError,
+    MontaNotFoundError,
+    MontaRateLimitError,
+    PageMeta,
+)
+from .archive import (
+    KIND_DISCOVERY,
+    KIND_FULL_CHECK,
+    KIND_GAP,
+    KIND_IMPORT,
+    KIND_PROBE,
+    PAGE_OK,
+    Archive,
+    CommitStats,
+    JobRow,
+    WindowSpec,
+)
+from .billing import add_months, month_bounds_utc, month_of, month_range, parse_month
+from .const import (
+    API_MAX_PER_PAGE,
+    BACKGROUND_IDLE_SLEEP,
+    IMPORT_FLOOR_YEAR,
+    MAX_WINDOW_ATTEMPTS,
+    OPEN_SESSION_CHECK_SCHEDULE,
+    OPEN_SESSION_MAX_INTERVAL,
+)
+from .models import InvalidChargeError, parse_charge
+
+_LOGGER = logging.getLogger(__name__)
+
+T = TypeVar("T")
+RunBlocking = Callable[..., Awaitable[Any]]
+
+IMPORT_PENDING = "pending"
+IMPORT_RUNNING = "running"
+IMPORT_COMPLETE = "complete"
+
+ERROR_CONNECTION = "connection"
+ERROR_RATE_LIMITED = "rate_limited"
+ERROR_AUTH = "auth"
+ERROR_API = "api"
+ERROR_INCONSISTENT = "inconsistent_pages"
+
+EMPTY_WINDOWS_BEFORE_PROBE = 12
+STALE_RESUME_AFTER = timedelta(hours=1)
+FAILED_WINDOW_COOLDOWN = timedelta(hours=24)
+MAX_ROLLING_ATTEMPTS = 3
+MAX_JOB_ERRORS = 8
+
+META_IMPORT_STATE = "import_state"
+META_IMPORT_TOTAL = "import_total"
+META_IMPORT_TO = "import_to"
+META_IMPORT_NEXT = "import_next_window"
+META_IMPORT_OLDEST = "import_oldest_window"
+META_IMPORT_EMPTY = "import_empty_streak"
+META_IMPORT_DONE_AT = "import_completed_at"
+META_IMPORT_WINDOWS = "import_windows_done"
+META_LAST_SUCCESS = "last_rolling_success"
+META_FULL_RUN = "full_check_run_id"
+META_FULL_TOTAL = "full_check_total"
+META_FULL_LAST = "full_check_completed_at"
+META_FULL_REQUESTED = "full_check_requested"
+
+
+class PaginationError(MontaError):
+    """The server's pages were not consistent (restartable)."""
+
+
+def _seconds(value: datetime) -> datetime:
+    """Truncate to whole seconds (the documented filter precision)."""
+    return value.replace(microsecond=0)
+
+
+def check_page(
+    meta: PageMeta,
+    page: int,
+    item_count: int,
+    per_page: int,
+    expected: tuple[int, int] | None,
+) -> str | None:
+    """Validate one page of a pagination pass. Returns a problem code or None."""
+    if meta.current_page != page:
+        return "current_page_mismatch"
+    if meta.item_count != item_count:
+        return "item_count_mismatch"
+    if meta.per_page != per_page:
+        return "per_page_mismatch"
+    total, pages = meta.total_item_count, meta.total_page_count
+    if total == 0:
+        if pages not in (0, 1) or item_count != 0:
+            return "empty_meta_mismatch"
+    else:
+        if pages != math.ceil(total / per_page):
+            return "page_count_mismatch"
+        if page >= pages:
+            return "page_out_of_range"
+        expected_items = per_page if page < pages - 1 else total - per_page * (pages - 1)
+        if item_count != expected_items:
+            return "page_size_mismatch"
+    if expected is not None and expected != (total, pages):
+        return "meta_changed"
+    return None
+
+
+@dataclass(slots=True)
+class SyncStatus:
+    """In-memory sync state (diagnostics, sensors)."""
+
+    last_success: datetime | None = None
+    last_attempt: datetime | None = None
+    last_error: str | None = None
+    last_error_at: datetime | None = None
+    rate_limited_until: datetime | None = None
+    background_running: bool = False
+    background_busy: bool = False
+    auth_failed: bool = False
+    last_background_error: str | None = None
+    rolling_stats: dict[str, int] = field(default_factory=dict)
+    requests_rolling: int = 0
+    requests_background: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class ImportProgress:
+    """Persisted import/full-check progress."""
+
+    state: str
+    windows_done: int
+    oldest_window: str | None
+    next_window: str | None
+    total: int | None
+    completed_at: datetime | None
+    full_check_running: bool
+    full_check_total: int
+    full_check_remaining: int
+    full_check_last: datetime | None
+    full_check_requested: bool
+    failed_jobs: int
+
+
+class SyncEngine:
+    """Owns all requests to Monta for one config entry."""
+
+    def __init__(
+        self,
+        archive: Archive,
+        client: MontaClient,
+        tz: ZoneInfo,
+        run_blocking: RunBlocking,
+        *,
+        now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        full_check_days: int = 30,
+        on_change: Callable[[CommitStats | None], None] | None = None,
+        on_auth_failed: Callable[[], None] | None = None,
+    ) -> None:
+        """Initialize."""
+        self.archive = archive
+        self.client = client
+        self.tz = tz
+        self._run = run_blocking
+        self._now = now
+        self.full_check_days = full_check_days
+        self._on_change = on_change
+        self._on_auth_failed = on_auth_failed
+        self.status = SyncStatus()
+        self._wake = asyncio.Event()
+        self._stopping = False
+        self._rolling_lock = asyncio.Lock()
+
+    # -- helpers -----------------------------------------------------------------
+
+    def _window_spec(self, month: str, *, upto: datetime | None = None) -> WindowSpec:
+        start, end = month_bounds_utc(month, self.tz)
+        return WindowSpec(
+            window_key=month,
+            from_utc=start,
+            to_utc=end,
+            fully_covered=upto is None or upto >= end,
+        )
+
+    def _record_error(self, code: str, now: datetime) -> None:
+        self.status.last_error = code
+        self.status.last_error_at = now
+
+    def _notify(self, stats: CommitStats | None) -> None:
+        if self._on_change is not None:
+            self._on_change(stats)
+
+    def wake(self) -> None:
+        """Wake the background worker (e.g. after a full-check request)."""
+        self._wake.set()
+
+    def stop(self) -> None:
+        """Ask the background worker to stop (the task is also cancelled)."""
+        self._stopping = True
+        self._wake.set()
+
+    async def _fetch_all_pages(
+        self, from_utc: datetime, to_utc: datetime
+    ) -> tuple[list[Mapping[str, Any]], PageMeta]:
+        """Fetch a complete, consistent window in one go (rolling sync)."""
+        last_problem = "unknown"
+        for _attempt in range(MAX_ROLLING_ATTEMPTS):
+            items: list[Mapping[str, Any]] = []
+            seen: set[int] = set()
+            expected: tuple[int, int] | None = None
+            first_meta: PageMeta | None = None
+            page = 0
+            problem: str | None = None
+            while True:
+                result: ChargesPage = await self.client.async_get_charges(
+                    from_utc=from_utc, to_utc=to_utc, page=page, per_page=API_MAX_PER_PAGE
+                )
+                self.status.requests_rolling += 1
+                problem = check_page(
+                    result.meta, page, len(result.items), API_MAX_PER_PAGE, expected
+                )
+                if problem:
+                    break
+                if first_meta is None:
+                    first_meta = result.meta
+                    expected = (result.meta.total_item_count, result.meta.total_page_count)
+                for payload in result.items:
+                    try:
+                        charge_id = parse_charge(payload).charge_id
+                    except InvalidChargeError:
+                        problem = "invalid_item"
+                        break
+                    if charge_id in seen:
+                        problem = "duplicate_id"
+                        break
+                    seen.add(charge_id)
+                    items.append(payload)
+                if problem:
+                    break
+                page += 1
+                if page >= max(result.meta.total_page_count, 1):
+                    break
+            if problem is None and first_meta is not None:
+                if len(items) != first_meta.total_item_count:
+                    problem = "count_mismatch"
+                else:
+                    return items, first_meta
+            last_problem = problem or "unknown"
+            _LOGGER.debug("Inconsistent pages (%s); restarting rolling window", last_problem)
+        raise PaginationError(last_problem)
+
+    # -- rolling sync ------------------------------------------------------------
+
+    async def async_rolling_sync(self) -> CommitStats:
+        """Refetch the previous and current month (by createdAt).
+
+        Raises MontaAuthError for definite authentication problems; every
+        other failure is recorded in ``status`` and re-raised as MontaError.
+        """
+        async with self._rolling_lock:
+            now = _seconds(self._now())
+            self.status.last_attempt = now
+            current = month_of(now, self.tz)
+            previous = add_months(current, -1)
+            from_utc = month_bounds_utc(previous, self.tz)[0]
+            try:
+                items, _meta = await self._fetch_all_pages(from_utc, now)
+            except MontaRateLimitError as err:
+                self.status.rate_limited_until = now + timedelta(seconds=err.retry_after)
+                self._record_error(ERROR_RATE_LIMITED, now)
+                raise
+            except MontaAuthError:
+                self.status.auth_failed = True
+                self._record_error(ERROR_AUTH, now)
+                raise
+            except MontaConnectionError:
+                self._record_error(ERROR_CONNECTION, now)
+                raise
+            except PaginationError:
+                self._record_error(ERROR_INCONSISTENT, now)
+                raise
+            except MontaError:
+                self._record_error(ERROR_API, now)
+                raise
+            stats: CommitStats = await self._run(
+                lambda: self.archive.commit_fetched(
+                    items,
+                    now,
+                    now,
+                    verified_range=(from_utc, now),
+                    windows=[
+                        self._window_spec(previous),
+                        self._window_spec(current, upto=now),
+                    ],
+                    meta={META_LAST_SUCCESS: now.isoformat()},
+                )
+            )
+            self.status.last_success = now
+            self.status.last_error = None
+            self.status.rate_limited_until = None
+            self.status.auth_failed = False
+            self.status.rolling_stats = {
+                "received": stats.received,
+                "inserted": stats.inserted,
+                "updated": stats.updated,
+                "stale": stats.stale,
+                "missing_marked": stats.missing_marked,
+            }
+            if stats.changed:
+                self._notify(stats)
+            return stats
+
+    # -- progress ----------------------------------------------------------------
+
+    async def async_progress(self) -> ImportProgress:
+        """Return persisted import/full-check progress."""
+        meta: dict[str, Any] = await self._run(self.archive.get_all_meta)
+        full_jobs = await self._run(self.archive.active_jobs, KIND_FULL_CHECK)
+        counts = await self._run(self.archive.job_counts)
+        failed = sum(kinds.get("failed", 0) for kinds in counts.values())
+        completed = meta.get(META_IMPORT_DONE_AT)
+        full_last = meta.get(META_FULL_LAST)
+        return ImportProgress(
+            state=meta.get(META_IMPORT_STATE, IMPORT_PENDING),
+            windows_done=int(meta.get(META_IMPORT_WINDOWS, 0)),
+            oldest_window=meta.get(META_IMPORT_OLDEST),
+            next_window=meta.get(META_IMPORT_NEXT),
+            total=meta.get(META_IMPORT_TOTAL),
+            completed_at=datetime.fromisoformat(completed) if completed else None,
+            full_check_running=meta.get(META_FULL_RUN) is not None,
+            full_check_total=int(meta.get(META_FULL_TOTAL) or 0),
+            full_check_remaining=len(full_jobs),
+            full_check_last=datetime.fromisoformat(full_last) if full_last else None,
+            full_check_requested=bool(meta.get(META_FULL_REQUESTED)),
+            failed_jobs=failed,
+        )
+
+    async def async_request_full_check(self) -> None:
+        """Request a full check (runs as background jobs)."""
+        await self._run(lambda: self.archive.set_meta({META_FULL_REQUESTED: True}))
+        self.wake()
+
+    # -- background worker ---------------------------------------------------------
+
+    async def async_run_background(self) -> None:
+        """Process background jobs until stopped or cancelled."""
+        self.status.background_running = True
+        try:
+            while not self._stopping:
+                try:
+                    worked = await self._step()
+                except MontaAuthError:
+                    self.status.auth_failed = True
+                    self._record_error(ERROR_AUTH, self._now())
+                    if self._on_auth_failed is not None:
+                        self._on_auth_failed()
+                    return
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - keep the worker alive
+                    _LOGGER.exception("Unexpected error in background sync")
+                    self.status.last_background_error = "unexpected"
+                    worked = False
+                if not worked:
+                    await self._idle_wait()
+        finally:
+            self.status.background_running = False
+            self.status.background_busy = False
+
+    async def _idle_wait(self) -> None:
+        now = self._now()
+        timeout = BACKGROUND_IDLE_SLEEP.total_seconds()
+        earliest = await self._run(self.archive.earliest_not_before)
+        if earliest is not None:
+            timeout = min(timeout, max(1.0, (earliest - now).total_seconds()))
+        self.status.background_busy = False
+        try:
+            await asyncio.wait_for(self._wake.wait(), timeout=timeout)
+        except TimeoutError:
+            pass
+        self._wake.clear()
+
+    async def _step(self) -> bool:
+        """Do at most one API request. Returns True if work was done."""
+        now = _seconds(self._now())
+        await self._ensure_jobs(now)
+        job = await self._run(self.archive.next_job, now)
+        if job is not None and job.kind in (KIND_DISCOVERY, KIND_IMPORT, KIND_PROBE):
+            return await self._run_job(job, now)
+        if await self._check_one_open_session(now):
+            return True
+        if job is not None:
+            return await self._run_job(job, now)
+        return False
+
+    async def _ensure_jobs(self, now: datetime) -> None:
+        """Create the next background jobs from persisted state (no requests)."""
+        meta: dict[str, Any] = await self._run(self.archive.get_all_meta)
+        state = meta.get(META_IMPORT_STATE, IMPORT_PENDING)
+        if state == IMPORT_PENDING:
+            await self._run(
+                lambda: self.archive.create_job(
+                    KIND_DISCOVERY,
+                    now,
+                    from_utc=datetime(IMPORT_FLOOR_YEAR, 1, 1, tzinfo=timezone.utc),
+                    to_utc=now,
+                )
+            )
+            return
+        if state == IMPORT_RUNNING:
+            next_window = meta.get(META_IMPORT_NEXT)
+            import_to = datetime.fromisoformat(meta[META_IMPORT_TO])
+            if next_window and meta.get(META_IMPORT_EMPTY, 0) < EMPTY_WINDOWS_BEFORE_PROBE:
+                start, end = month_bounds_utc(next_window, self.tz)
+                await self._run(
+                    lambda: self.archive.create_job(
+                        KIND_IMPORT,
+                        now,
+                        window_key=next_window,
+                        from_utc=start,
+                        to_utc=min(end, import_to),
+                    )
+                )
+            elif next_window:
+                # Many empty months in a row: ask whether anything older exists.
+                start = month_bounds_utc(add_months(next_window, 1), self.tz)[0]
+                await self._run(
+                    lambda: self.archive.create_job(
+                        KIND_PROBE,
+                        now,
+                        window_key=next_window,
+                        from_utc=datetime(IMPORT_FLOOR_YEAR, 1, 1, tzinfo=timezone.utc),
+                        to_utc=start,
+                    )
+                )
+            return
+
+        # Import complete: gap repair, then the periodic full check.
+        current = month_of(now, self.tz)
+        oldest = meta.get(META_IMPORT_OLDEST) or current
+        windows = await self._run(self.archive.windows)
+        active = await self._run(self.archive.active_jobs)
+        if not any(job.kind == KIND_GAP for job in active):
+            failed_recently = await self._run(
+                lambda: self.archive.failed_job_windows(KIND_GAP, now - FAILED_WINDOW_COOLDOWN)
+            )
+            # The previous month is verified by the rolling sync.
+            for month in month_range(oldest, add_months(current, -2)):
+                row = windows.get(month)
+                if row is not None and row.verified_closed:
+                    continue
+                if month in failed_recently:
+                    continue
+                start, end = month_bounds_utc(month, self.tz)
+                await self._run(
+                    lambda month=month, start=start, end=end: self.archive.create_job(
+                        KIND_GAP, now, window_key=month, from_utc=start, to_utc=end
+                    )
+                )
+                break
+
+        run_id = meta.get(META_FULL_RUN)
+        if run_id is None:
+            last = meta.get(META_FULL_LAST) or meta.get(META_IMPORT_DONE_AT)
+            due = (
+                last is None
+                or now - datetime.fromisoformat(last) >= timedelta(days=self.full_check_days)
+            )
+            if meta.get(META_FULL_REQUESTED) or due:
+                await self._start_full_check(now, oldest, current)
+        elif not any(job.kind == KIND_FULL_CHECK for job in active):
+            await self._run(
+                lambda: self.archive.set_meta(
+                    {
+                        META_FULL_RUN: None,
+                        META_FULL_LAST: now.isoformat(),
+                        META_FULL_REQUESTED: None,
+                    }
+                )
+            )
+            _LOGGER.info("Full check of the charging archive completed")
+            self._notify(None)
+
+    async def _start_full_check(self, now: datetime, oldest: str, current: str) -> None:
+        run_id = now.isoformat()
+        months = month_range(oldest, current)
+
+        def create() -> None:
+            for month in months:
+                start, end = month_bounds_utc(month, self.tz)
+                self.archive.create_job(
+                    KIND_FULL_CHECK,
+                    now,
+                    window_key=month,
+                    from_utc=start,
+                    to_utc=min(end, now),
+                    run_id=run_id,
+                )
+            self.archive.set_meta(
+                {META_FULL_RUN: run_id, META_FULL_TOTAL: len(months), META_FULL_REQUESTED: None}
+            )
+
+        await self._run(create)
+        _LOGGER.info("Started full check of %d month(s) of charging history", len(months))
+
+    # -- one job step --------------------------------------------------------------
+
+    async def _run_job(self, job: JobRow, now: datetime) -> bool:
+        self.status.background_busy = True
+        if job.next_page > 0 and now - job.updated_at > STALE_RESUME_AFTER:
+            # Resuming long after the last page: the server data may have
+            # moved; start the window again for a consistent pass.
+            await self._run(
+                lambda: self.archive.restart_job(
+                    job.job_id, "stale_resume", now, max_attempts=MAX_WINDOW_ATTEMPTS + 1
+                )
+            )
+            return True
+        per_page = 1 if job.kind in (KIND_DISCOVERY, KIND_PROBE) else API_MAX_PER_PAGE
+        try:
+            result = await self.client.async_get_charges(
+                from_utc=job.from_utc, to_utc=job.to_utc, page=job.next_page, per_page=per_page
+            )
+            self.status.requests_background += 1
+        except MontaAuthError:
+            raise
+        except MontaRateLimitError as err:
+            self.status.rate_limited_until = now + timedelta(seconds=err.retry_after)
+            await self._defer(job, ERROR_RATE_LIMITED, now, err.retry_after)
+            return True
+        except MontaBadRequestError as err:
+            await self._defer(job, f"{ERROR_API}:{err.status}", now, 3600)
+            return True
+        except (MontaConnectionError, MontaApiError) as err:
+            backoff = min(1800.0, 60.0 * 2 ** min(job.errors, 5))
+            code = ERROR_CONNECTION if isinstance(err, MontaConnectionError) else ERROR_API
+            await self._defer(job, code, now, backoff)
+            return True
+
+        expected = (
+            (job.expected_total, job.expected_pages)
+            if job.expected_total is not None and job.expected_pages is not None
+            else None
+        )
+        problem = check_page(result.meta, job.next_page, len(result.items), per_page, expected)
+        if job.kind in (KIND_DISCOVERY, KIND_PROBE):
+            if problem:
+                await self._restart(job, problem, now)
+                return True
+            await self._finish_counter_job(job, result.meta.total_item_count, now)
+            return True
+        if problem:
+            await self._restart(job, problem, now)
+            return True
+
+        outcome = await self._run(
+            lambda: self.archive.stage_page_checked(
+                job.job_id,
+                job.next_page,
+                total_items=result.meta.total_item_count,
+                total_pages=result.meta.total_page_count,
+                per_page=per_page,
+                payloads=result.items,
+                fetched_at=now,
+                now=now,
+            )
+        )
+        if outcome.status != PAGE_OK:
+            await self._restart(job, outcome.detail or outcome.status, now)
+            return True
+        if not outcome.done and result.meta.total_item_count > 0:
+            return True
+        if outcome.staged_total != result.meta.total_item_count:
+            await self._restart(job, "count_mismatch", now)
+            return True
+        await self._commit_window_job(job, now)
+        return True
+
+    async def _defer(self, job: JobRow, code: str, now: datetime, seconds: float) -> None:
+        self._record_error(code, now)
+        self.status.last_background_error = code
+        if job.errors + 1 >= MAX_JOB_ERRORS and code.startswith(ERROR_API):
+            await self._run(
+                lambda: self.archive.finish_job(job.job_id, now, status="failed", error=code)
+            )
+            return
+        await self._run(
+            lambda: self.archive.defer_job(
+                job.job_id, code, now + timedelta(seconds=seconds), now
+            )
+        )
+
+    async def _restart(self, job: JobRow, reason: str, now: datetime) -> None:
+        _LOGGER.debug("Restarting %s job for %s: %s", job.kind, job.window_key, reason)
+        self.status.last_background_error = f"{ERROR_INCONSISTENT}:{reason}"
+        alive = await self._run(
+            lambda: self.archive.restart_job(
+                job.job_id,
+                reason,
+                now,
+                max_attempts=MAX_WINDOW_ATTEMPTS,
+                not_before=now + timedelta(seconds=30),
+            )
+        )
+        if not alive:
+            _LOGGER.warning(
+                "Giving up on %s job for %s after %d inconsistent attempts (%s); "
+                "the month stays marked as incomplete",
+                job.kind,
+                job.window_key,
+                MAX_WINDOW_ATTEMPTS,
+                reason,
+            )
+
+    async def _finish_counter_job(self, job: JobRow, total: int, now: datetime) -> None:
+        if job.kind == KIND_DISCOVERY:
+            assert job.to_utc is not None
+            current = month_of(job.to_utc, self.tz)
+            meta: dict[str, Any] = {
+                META_IMPORT_TOTAL: total,
+                META_IMPORT_TO: job.to_utc.isoformat(),
+                META_IMPORT_EMPTY: 0,
+                META_IMPORT_WINDOWS: 0,
+            }
+            if total == 0:
+                meta |= {
+                    META_IMPORT_STATE: IMPORT_COMPLETE,
+                    META_IMPORT_OLDEST: current,
+                    META_IMPORT_NEXT: None,
+                    META_IMPORT_DONE_AT: now.isoformat(),
+                }
+            else:
+                meta |= {META_IMPORT_STATE: IMPORT_RUNNING, META_IMPORT_NEXT: current}
+            await self._run(lambda: self.archive.finish_job(job.job_id, now, meta=meta))
+            _LOGGER.info("Monta reports %d charge(s); starting history import", total)
+            return
+        # Probe: is there anything older than the window we stopped at?
+        assert job.window_key is not None
+        if total == 0:
+            meta = {
+                META_IMPORT_STATE: IMPORT_COMPLETE,
+                META_IMPORT_OLDEST: add_months(job.window_key, 1),
+                META_IMPORT_NEXT: None,
+                META_IMPORT_DONE_AT: now.isoformat(),
+            }
+        else:
+            meta = {META_IMPORT_EMPTY: 0}
+        await self._run(lambda: self.archive.finish_job(job.job_id, now, meta=meta))
+        if total == 0:
+            self._notify(None)
+
+    async def _commit_window_job(self, job: JobRow, now: datetime) -> None:
+        assert job.window_key is not None
+        spec = self._window_spec(job.window_key, upto=job.to_utc)
+        stats: CommitStats = await self._run(
+            lambda: self.archive.commit_job(
+                job.job_id, now, windows=[spec], mark_missing=True
+            )
+        )
+        if job.kind == KIND_IMPORT:
+            await self._advance_import(job, stats, now)
+        self._notify(stats)
+
+    async def _advance_import(self, job: JobRow, stats: CommitStats, now: datetime) -> None:
+        assert job.window_key is not None and job.from_utc is not None
+        meta: dict[str, Any] = await self._run(self.archive.get_all_meta)
+        total = int(meta.get(META_IMPORT_TOTAL) or 0)
+        import_to = datetime.fromisoformat(meta[META_IMPORT_TO])
+        present = await self._run(
+            lambda: self.archive.count_present_created_between(job.from_utc, import_to)
+        )
+        empty = 0 if stats.received else int(meta.get(META_IMPORT_EMPTY, 0)) + 1
+        windows_done = int(meta.get(META_IMPORT_WINDOWS, 0)) + 1
+        year, _ = parse_month(job.window_key)
+        update: dict[str, Any] = {META_IMPORT_WINDOWS: windows_done, META_IMPORT_EMPTY: empty}
+        if present >= total or year <= IMPORT_FLOOR_YEAR:
+            update |= {
+                META_IMPORT_STATE: IMPORT_COMPLETE,
+                META_IMPORT_OLDEST: job.window_key,
+                META_IMPORT_NEXT: None,
+                META_IMPORT_DONE_AT: now.isoformat(),
+            }
+            _LOGGER.info("History import complete (%d month window(s))", windows_done)
+        else:
+            update[META_IMPORT_NEXT] = add_months(job.window_key, -1)
+            update[META_IMPORT_OLDEST] = job.window_key
+        await self._run(lambda: self.archive.set_meta(update))
+
+    # -- old open sessions ---------------------------------------------------------
+
+    async def _check_one_open_session(self, now: datetime) -> bool:
+        """Check one not-final session created before the rolling window."""
+        rolling_from = month_bounds_utc(add_months(month_of(now, self.tz), -1), self.tz)[0]
+        candidates = await self._run(
+            lambda: self.archive.open_check_candidates(rolling_from, now, 1)
+        )
+        if not candidates:
+            return False
+        stored = candidates[0]
+        charge_id = stored.record.charge_id
+        self.status.background_busy = True
+        try:
+            payload = await self.client.async_get_charge(charge_id)
+            self.status.requests_background += 1
+        except MontaNotFoundError:
+            await self._run(lambda: self.archive.mark_missing(charge_id, now))
+            payload = None
+        except MontaRateLimitError as err:
+            self.status.rate_limited_until = now + timedelta(seconds=err.retry_after)
+            self._record_error(ERROR_RATE_LIMITED, now)
+            await self._run(
+                lambda: self.archive.schedule_open_check(
+                    charge_id, now + timedelta(seconds=err.retry_after)
+                )
+            )
+            return True
+        except (MontaConnectionError, MontaApiError) as err:
+            self._record_error(
+                ERROR_CONNECTION if isinstance(err, MontaConnectionError) else ERROR_API, now
+            )
+            await self._run(
+                lambda: self.archive.schedule_open_check(charge_id, now + timedelta(minutes=30))
+            )
+            return True
+        if payload is not None:
+            try:
+                record = parse_charge(payload)
+            except InvalidChargeError:
+                record = None
+            if record is not None and record.charge_id == charge_id:
+                stats: CommitStats = await self._run(
+                    lambda: self.archive.commit_fetched([payload], now, now)
+                )
+                if stats.changed:
+                    self._notify(stats)
+        index = min(stored.open_checks, len(OPEN_SESSION_CHECK_SCHEDULE) - 1)
+        delay = (
+            OPEN_SESSION_CHECK_SCHEDULE[index]
+            if stored.open_checks < len(OPEN_SESSION_CHECK_SCHEDULE)
+            else OPEN_SESSION_MAX_INTERVAL
+        )
+        await self._run(lambda: self.archive.schedule_open_check(charge_id, now + delay))
+        return True
