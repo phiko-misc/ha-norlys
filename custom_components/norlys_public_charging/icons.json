@@ -1,0 +1,81 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "stale_data": {
+        "default": "mdi:cloud-check-outline",
+        "state": {
+          "on": "mdi:cloud-alert-outline"
+        }
+      }
+    },
+    "button": {
+      "request_full_check": {
+        "default": "mdi:database-search-outline"
+      }
+    },
+    "sensor": {
+      "calculation_status": {
+        "default": "mdi:check-decagram-outline",
+        "state": {
+          "not_configured": "mdi:cog-outline",
+          "provisional": "mdi:progress-clock",
+          "undetermined": "mdi:help-circle-outline"
+        }
+      },
+      "energy_surcharge": {
+        "default": "mdi:flash-alert-outline"
+      },
+      "energy_surcharge_rate": {
+        "default": "mdi:cash-clock"
+      },
+      "extra_cost": {
+        "default": "mdi:cash-plus"
+      },
+      "import_status": {
+        "default": "mdi:database-import-outline",
+        "state": {
+          "complete": "mdi:database-check-outline",
+          "running": "mdi:database-sync-outline"
+        }
+      },
+      "last_sync": {
+        "default": "mdi:cloud-sync-outline"
+      },
+      "latest_charge": {
+        "default": "mdi:car-electric-outline"
+      },
+      "month_energy": {
+        "default": "mdi:ev-station"
+      },
+      "overage_energy": {
+        "default": "mdi:gauge-full"
+      },
+      "overage_price": {
+        "default": "mdi:cash-multiple"
+      },
+      "package_remaining": {
+        "default": "mdi:package-variant"
+      },
+      "package_used": {
+        "default": "mdi:package-variant-closed-check"
+      },
+      "previous_month_total": {
+        "default": "mdi:calendar-month-outline"
+      },
+      "recorded_price": {
+        "default": "mdi:receipt-text-outline"
+      },
+      "subscription": {
+        "default": "mdi:calendar-sync-outline"
+      },
+      "total_estimate": {
+        "default": "mdi:calculator-variant-outline"
+      }
+    }
+  },
+  "services": {
+    "request_full_check": {
+      "service": "mdi:database-search-outline"
+    }
+  }
+}

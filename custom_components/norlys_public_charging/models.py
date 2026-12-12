@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
+import hashlib
 import json
 from typing import Any
 
@@ -18,6 +19,17 @@ from .billing import BillingSession, to_decimal
 
 class InvalidChargeError(ValueError):
     """Raised when a charge payload cannot be identified."""
+
+
+def account_key_for(user_id: int) -> str:
+    """Stable, non-reversible account key derived from the Monta user id.
+
+    Used as config entry unique id and in the archive file name so the raw
+    Monta account identifier never appears in file names, entity ids or
+    diagnostics.
+    """
+    digest = hashlib.sha256(f"norlys_public_charging:{int(user_id)}".encode()).hexdigest()
+    return digest[:20]
 
 
 def parse_datetime(value: Any) -> datetime | None:

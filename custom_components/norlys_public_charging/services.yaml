@@ -1,0 +1,7 @@
+request_full_check:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: norlys_public_charging

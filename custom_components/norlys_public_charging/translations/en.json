@@ -1,0 +1,284 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect the Monta Public API",
+        "description": "Unofficial integration, not affiliated with Norlys or Monta. It reads your own charging sessions with GET /charges from the documented Monta Public API. Create an API application with the scope charge-transactions in Monta and enter its credentials here. See the README for details.",
+        "data": {
+          "client_id": "Client ID",
+          "client_secret": "Client secret"
+        },
+        "data_description": {
+          "client_id": "Client ID of your own Monta Public API application.",
+          "client_secret": "Client secret of the same application. It is stored only in Home Assistant."
+        }
+      },
+      "terms": {
+        "title": "Subscription terms",
+        "description": "Enter the terms from your Norlys agreement. They are used for the budget estimate only; the invoice from Norlys is decisive.",
+        "data": {
+          "plan_name": "Plan name",
+          "included_kwh": "Included kWh per calendar month",
+          "subscription_dkk": "Subscription price per month (DKK)",
+          "valid_from": "Valid from month (YYYY-MM)",
+          "eligibility_confirmed": "All public charging on this Monta account is covered by the subscription"
+        },
+        "data_description": {
+          "plan_name": "For display only, e.g. Oplad Ude 15.",
+          "included_kwh": "Decimal comma or point. Unused kWh are not carried over.",
+          "subscription_dkk": "Initial value from your agreement; can be changed later from a given month.",
+          "valid_from": "Terms always apply to whole calendar months. No pro rata is calculated.",
+          "eligibility_confirmed": "Without this confirmation, no package or extra cost is calculated (status: undetermined)."
+        }
+      },
+      "existing_archive": {
+        "title": "Existing history found",
+        "description": "A local archive with {sessions} charging sessions and saved subscription terms already exists for this Monta account. It will be reused; no history is deleted and no new terms are created."
+      },
+      "reauth_confirm": {
+        "title": "Renew Monta credentials",
+        "description": "The Monta Public API no longer accepts the saved credentials. Enter new credentials for the same Monta account. The local history is kept.",
+        "data": {
+          "client_id": "Client ID",
+          "client_secret": "Client secret"
+        },
+        "data_description": {
+          "client_id": "Client ID of your own Monta Public API application.",
+          "client_secret": "Client secret of the same application. It is stored only in Home Assistant."
+        }
+      },
+      "reconfigure": {
+        "title": "Change Monta credentials",
+        "description": "Enter new API credentials for the same Monta account. Another account must be added as a separate integration entry.",
+        "data": {
+          "client_id": "Client ID",
+          "client_secret": "Client secret"
+        },
+        "data_description": {
+          "client_id": "Client ID of your own Monta Public API application.",
+          "client_secret": "Client secret of the same application. It is stored only in Home Assistant."
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Monta rejected the client ID or client secret.",
+      "missing_scope": "The API application lacks the scope charge-transactions.",
+      "cannot_connect": "Could not reach the Monta Public API. Try again later.",
+      "rate_limited": "Monta's request limit was reached. Wait a minute and try again.",
+      "unknown": "Unexpected error. See the log.",
+      "invalid_number": "Enter a valid, non-negative number.",
+      "invalid_month": "Enter a month as YYYY-MM, e.g. 2026-11.",
+      "invalid_text": "Enter a name of 1–60 characters."
+    },
+    "abort": {
+      "already_configured": "This Monta account is already set up.",
+      "reauth_successful": "Re-authentication was successful.",
+      "reconfigure_successful": "The credentials were updated.",
+      "wrong_account": "The credentials belong to another Monta account. Add that account as a new integration entry instead.",
+      "archive_newer": "The local archive was written by a newer version of the integration. Update the integration first.",
+      "archive_unreadable": "The existing local archive could not be read. See the README about restore."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Norlys Opladning settings",
+        "menu_options": {
+          "terms": "Subscription terms from a month",
+          "surcharge": "Energy surcharge (energitillæg) for a month",
+          "month_extras": "Fees and invoice for a month",
+          "sync": "Synchronisation"
+        }
+      },
+      "terms": {
+        "title": "New subscription terms",
+        "description": "Saved periods:\n{periods}\n\nNew terms apply from the first day of the chosen month (current month: {current_month}) until the next saved period. Earlier months keep their terms. Changing a month that has already started or ended requires an explicit confirmation.",
+        "data": {
+          "plan_name": "Plan name",
+          "included_kwh": "Included kWh per calendar month",
+          "subscription_dkk": "Subscription price per month (DKK)",
+          "valid_from": "Valid from month (YYYY-MM)",
+          "eligibility_confirmed": "All public charging on this Monta account is covered by the subscription",
+          "monthly_fees_dkk": "Fixed fees per month (DKK, optional)",
+          "confirm_past_month": "I confirm that this changes a month that has already started or ended",
+          "note": "Note (optional)"
+        },
+        "data_description": {
+          "plan_name": "For display only, e.g. Oplad Ude 15.",
+          "included_kwh": "Decimal comma or point. Unused kWh are not carried over.",
+          "subscription_dkk": "Initial value from your agreement; can be changed later from a given month.",
+          "valid_from": "Terms always apply to whole calendar months. No pro rata is calculated.",
+          "eligibility_confirmed": "Without this confirmation, no package or extra cost is calculated (status: undetermined).",
+          "monthly_fees_dkk": "Only fees that are separately stated on your invoice, e.g. a payment service fee. Leave empty if none."
+        }
+      },
+      "surcharge": {
+        "title": "Energy surcharge",
+        "description": "Saved rates:\n{known}\n\nThe rate applies to used package kWh of exactly this month. A month without a rate stays undetermined; the previous month's rate is never used automatically.",
+        "data": {
+          "month": "Month (YYYY-MM)",
+          "rate_dkk_per_kwh": "Rate (DKK per kWh)",
+          "rate_status": "Status",
+          "source": "Source (optional)",
+          "remove": "Remove the rate for this month"
+        },
+        "data_description": {
+          "rate_status": "Use budget estimate until Norlys has published the month's rate."
+        }
+      },
+      "month_extras": {
+        "title": "Fees and invoice",
+        "description": "Saved months:\n{known}\n\nEnter fees only when they are separately stated. An invoiced amount is only shown as confirmed when you tick the confirmation after comparing with your actual invoice.",
+        "data": {
+          "month": "Month (YYYY-MM)",
+          "fees_dkk": "Separately stated fees (DKK)",
+          "invoiced_dkk": "Invoiced amount (DKK)",
+          "invoice_confirmed": "Confirmed against the actual invoice",
+          "note": "Note (optional)",
+          "remove": "Remove the saved values for this month"
+        }
+      },
+      "sync": {
+        "title": "Synchronisation",
+        "description": "Monta documents a limit of 10 requests per minute shared by all of a user's API applications. Keep this integration's budget low if other integrations use the same Monta account.",
+        "data": {
+          "scan_interval_minutes": "Polling interval (minutes)",
+          "requests_per_minute": "Own request budget per minute",
+          "stale_after_hours": "Show data as stale after (hours)",
+          "full_check_days": "Days between full checks"
+        }
+      }
+    },
+    "error": {
+      "invalid_number": "Enter a valid, non-negative number.",
+      "invalid_month": "Enter a month as YYYY-MM, e.g. 2026-11.",
+      "invalid_text": "Enter a name of 1–60 characters.",
+      "confirm_past_month": "Confirm that a month that has already started or ended is changed.",
+      "invalid_status": "Choose a status.",
+      "invoice_amount_required": "Enter the invoiced amount to confirm it.",
+      "nothing_to_store": "Enter fees or an invoiced amount, or choose remove."
+    },
+    "abort": {
+      "not_loaded": "The integration must be loaded to change these settings."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "stale_data": {
+        "name": "Stale data"
+      }
+    },
+    "button": {
+      "request_full_check": {
+        "name": "Request full check"
+      }
+    },
+    "sensor": {
+      "month_energy": {
+        "name": "Charged this month"
+      },
+      "package_used": {
+        "name": "Package kWh used"
+      },
+      "package_remaining": {
+        "name": "Package kWh remaining"
+      },
+      "overage_energy": {
+        "name": "Overage energy"
+      },
+      "recorded_price": {
+        "name": "Recorded price this month"
+      },
+      "overage_price": {
+        "name": "Calculated overage price"
+      },
+      "energy_surcharge": {
+        "name": "Energy surcharge"
+      },
+      "energy_surcharge_rate": {
+        "name": "Energy surcharge rate"
+      },
+      "subscription": {
+        "name": "Subscription"
+      },
+      "extra_cost": {
+        "name": "Extra cost (estimate)"
+      },
+      "total_estimate": {
+        "name": "Total this month (estimate)"
+      },
+      "previous_month_total": {
+        "name": "Total last month (estimate)"
+      },
+      "calculation_status": {
+        "name": "Calculation status",
+        "state": {
+          "ok": "Complete",
+          "provisional": "Provisional",
+          "undetermined": "Undetermined",
+          "not_configured": "Not configured"
+        }
+      },
+      "latest_charge": {
+        "name": "Latest charge"
+      },
+      "last_sync": {
+        "name": "Last successful sync"
+      },
+      "import_status": {
+        "name": "History import",
+        "state": {
+          "pending": "Pending",
+          "running": "Running",
+          "complete": "Complete"
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "auth_failed": {
+      "message": "Monta rejected the credentials. Re-authentication is required."
+    },
+    "wrong_account": {
+      "message": "The credentials belong to another Monta account than this entry."
+    },
+    "cannot_connect": {
+      "message": "Could not reach the Monta Public API."
+    },
+    "archive_newer": {
+      "message": "The local archive was written by a newer version of the integration."
+    },
+    "archive_wrong_account": {
+      "message": "The local archive belongs to another Monta account."
+    },
+    "archive_unreadable": {
+      "message": "The local archive could not be opened ({error})."
+    },
+    "entry_not_found": {
+      "message": "Unknown Norlys Opladning entry."
+    },
+    "entry_not_loaded": {
+      "message": "The Norlys Opladning entry is not loaded."
+    }
+  },
+  "selector": {
+    "rate_status": {
+      "options": {
+        "published": "Published",
+        "budget": "Budget estimate"
+      }
+    }
+  },
+  "services": {
+    "request_full_check": {
+      "name": "Request full check",
+      "description": "Re-reads the whole history month by month in short, rate-limited background jobs. Nothing is deleted.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Entry",
+          "description": "The Norlys Opladning entry."
+        }
+      }
+    }
+  }
+}

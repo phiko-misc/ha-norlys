@@ -1,0 +1,16 @@
+{
+  "domain": "norlys_public_charging",
+  "name": "Norlys Opladning",
+  "after_dependencies": ["recorder"],
+  "categories": ["energy.ev_charging"],
+  "codeowners": ["@phiko-misc"],
+  "config_flow": true,
+  "connectivity": ["cloud"],
+  "dependencies": ["frontend", "http", "panel_custom", "websocket_api"],
+  "documentation": "https://github.com/phiko-misc/ha-norlys",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/phiko-misc/ha-norlys/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}

@@ -1,0 +1,284 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Forbind Monta Public API",
+        "description": "Uofficiel integration uden tilknytning til Norlys eller Monta. Den læser dine egne ladninger med GET /charges fra det dokumenterede Monta Public API. Opret en API-applikation med scopet charge-transactions hos Monta, og indtast dens oplysninger her. Se README for detaljer.",
+        "data": {
+          "client_id": "Client ID",
+          "client_secret": "Client secret"
+        },
+        "data_description": {
+          "client_id": "Client ID fra din egen Monta Public API-applikation.",
+          "client_secret": "Client secret fra samme applikation. Den gemmes kun i Home Assistant."
+        }
+      },
+      "terms": {
+        "title": "Abonnementsvilkår",
+        "description": "Indtast vilkårene fra din Norlys-aftale. De bruges kun til budgetskønnet; fakturaen fra Norlys er afgørende.",
+        "data": {
+          "plan_name": "Abonnementets navn",
+          "included_kwh": "Inkluderede kWh pr. kalendermåned",
+          "subscription_dkk": "Abonnementspris pr. måned (kr.)",
+          "valid_from": "Gælder fra måned (ÅÅÅÅ-MM)",
+          "eligibility_confirmed": "Al offentlig opladning på denne Monta-konto er omfattet af abonnementet"
+        },
+        "data_description": {
+          "plan_name": "Kun til visning, fx Oplad Ude 15.",
+          "included_kwh": "Decimalkomma eller -punktum. Ubrugte kWh overføres ikke.",
+          "subscription_dkk": "Startværdi fra din aftale; kan ændres senere fra en given måned.",
+          "valid_from": "Vilkår gælder altid hele kalendermåneder. Der beregnes ingen pro rata.",
+          "eligibility_confirmed": "Uden denne bekræftelse beregnes ingen pakke- eller merudgift (status: ubestemt)."
+        }
+      },
+      "existing_archive": {
+        "title": "Eksisterende historik fundet",
+        "description": "Der findes allerede et lokalt arkiv med {sessions} ladninger og gemte abonnementsvilkår for denne Monta-konto. Det genbruges; ingen historik slettes, og der oprettes ikke nye vilkår."
+      },
+      "reauth_confirm": {
+        "title": "Forny Monta-oplysninger",
+        "description": "Monta Public API accepterer ikke længere de gemte oplysninger. Indtast nye oplysninger for den samme Monta-konto. Den lokale historik bevares.",
+        "data": {
+          "client_id": "Client ID",
+          "client_secret": "Client secret"
+        },
+        "data_description": {
+          "client_id": "Client ID fra din egen Monta Public API-applikation.",
+          "client_secret": "Client secret fra samme applikation. Den gemmes kun i Home Assistant."
+        }
+      },
+      "reconfigure": {
+        "title": "Skift Monta-oplysninger",
+        "description": "Indtast nye API-oplysninger for den samme Monta-konto. En anden konto skal tilføjes som en separat integration.",
+        "data": {
+          "client_id": "Client ID",
+          "client_secret": "Client secret"
+        },
+        "data_description": {
+          "client_id": "Client ID fra din egen Monta Public API-applikation.",
+          "client_secret": "Client secret fra samme applikation. Den gemmes kun i Home Assistant."
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Monta afviste Client ID eller Client secret.",
+      "missing_scope": "API-applikationen mangler scopet charge-transactions.",
+      "cannot_connect": "Kunne ikke nå Monta Public API. Prøv igen senere.",
+      "rate_limited": "Montas grænse for antal forespørgsler er nået. Vent et minut, og prøv igen.",
+      "unknown": "Uventet fejl. Se loggen.",
+      "invalid_number": "Angiv et gyldigt, ikke-negativt tal.",
+      "invalid_month": "Angiv en måned som ÅÅÅÅ-MM, fx 2026-11.",
+      "invalid_text": "Angiv et navn på 1–60 tegn."
+    },
+    "abort": {
+      "already_configured": "Denne Monta-konto er allerede sat op.",
+      "reauth_successful": "Genautentificeringen lykkedes.",
+      "reconfigure_successful": "Oplysningerne blev opdateret.",
+      "wrong_account": "Oplysningerne tilhører en anden Monta-konto. Tilføj i stedet den konto som en ny integration.",
+      "archive_newer": "Det lokale arkiv er skrevet af en nyere version af integrationen. Opdater integrationen først.",
+      "archive_unreadable": "Det eksisterende lokale arkiv kunne ikke læses. Se README om gendannelse."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Indstillinger for Norlys Opladning",
+        "menu_options": {
+          "terms": "Abonnementsvilkår fra en måned",
+          "surcharge": "Energitillæg for en måned",
+          "month_extras": "Gebyrer og faktura for en måned",
+          "sync": "Synkronisering"
+        }
+      },
+      "terms": {
+        "title": "Nye abonnementsvilkår",
+        "description": "Gemte perioder:\n{periods}\n\nNye vilkår gælder fra den første dag i den valgte måned (aktuel måned: {current_month}) indtil næste gemte periode. Tidligere måneder beholder deres vilkår. Ændring af en måned, der er begyndt eller afsluttet, kræver en udtrykkelig bekræftelse.",
+        "data": {
+          "plan_name": "Abonnementets navn",
+          "included_kwh": "Inkluderede kWh pr. kalendermåned",
+          "subscription_dkk": "Abonnementspris pr. måned (kr.)",
+          "valid_from": "Gælder fra måned (ÅÅÅÅ-MM)",
+          "eligibility_confirmed": "Al offentlig opladning på denne Monta-konto er omfattet af abonnementet",
+          "monthly_fees_dkk": "Faste gebyrer pr. måned (kr., valgfrit)",
+          "confirm_past_month": "Jeg bekræfter, at dette ændrer en måned, der allerede er begyndt eller afsluttet",
+          "note": "Note (valgfri)"
+        },
+        "data_description": {
+          "plan_name": "Kun til visning, fx Oplad Ude 15.",
+          "included_kwh": "Decimalkomma eller -punktum. Ubrugte kWh overføres ikke.",
+          "subscription_dkk": "Startværdi fra din aftale; kan ændres senere fra en given måned.",
+          "valid_from": "Vilkår gælder altid hele kalendermåneder. Der beregnes ingen pro rata.",
+          "eligibility_confirmed": "Uden denne bekræftelse beregnes ingen pakke- eller merudgift (status: ubestemt).",
+          "monthly_fees_dkk": "Kun gebyrer, der står særskilt på din faktura, fx betalingsservicegebyr. Lad feltet stå tomt, hvis der ingen er."
+        }
+      },
+      "surcharge": {
+        "title": "Energitillæg",
+        "description": "Gemte satser:\n{known}\n\nSatsen gælder for brugte pakke-kWh i præcis denne måned. En måned uden sats forbliver ubestemt; sidste måneds sats bruges aldrig automatisk.",
+        "data": {
+          "month": "Måned (ÅÅÅÅ-MM)",
+          "rate_dkk_per_kwh": "Sats (kr. pr. kWh)",
+          "rate_status": "Status",
+          "source": "Kilde (valgfri)",
+          "remove": "Fjern satsen for denne måned"
+        },
+        "data_description": {
+          "rate_status": "Brug budgetskøn, indtil Norlys har offentliggjort månedens sats."
+        }
+      },
+      "month_extras": {
+        "title": "Gebyrer og faktura",
+        "description": "Gemte måneder:\n{known}\n\nAngiv kun gebyrer, når de står særskilt. Et fakturabeløb vises kun som bekræftet, når du sætter flueben efter at have sammenlignet med din faktiske faktura.",
+        "data": {
+          "month": "Måned (ÅÅÅÅ-MM)",
+          "fees_dkk": "Særskilt angivne gebyrer (kr.)",
+          "invoiced_dkk": "Faktureret beløb (kr.)",
+          "invoice_confirmed": "Afstemt med den faktiske faktura",
+          "note": "Note (valgfri)",
+          "remove": "Fjern de gemte værdier for denne måned"
+        }
+      },
+      "sync": {
+        "title": "Synkronisering",
+        "description": "Monta dokumenterer en grænse på 10 forespørgsler pr. minut, der deles af alle en brugers API-applikationer. Hold denne integrations budget lavt, hvis andre integrationer bruger samme Monta-konto.",
+        "data": {
+          "scan_interval_minutes": "Opdateringsinterval (minutter)",
+          "requests_per_minute": "Eget budget af forespørgsler pr. minut",
+          "stale_after_hours": "Vis data som forældede efter (timer)",
+          "full_check_days": "Dage mellem fulde kontroller"
+        }
+      }
+    },
+    "error": {
+      "invalid_number": "Angiv et gyldigt, ikke-negativt tal.",
+      "invalid_month": "Angiv en måned som ÅÅÅÅ-MM, fx 2026-11.",
+      "invalid_text": "Angiv et navn på 1–60 tegn.",
+      "confirm_past_month": "Bekræft, at en måned, der allerede er begyndt eller afsluttet, ændres.",
+      "invalid_status": "Vælg en status.",
+      "invoice_amount_required": "Angiv det fakturerede beløb for at bekræfte det.",
+      "nothing_to_store": "Angiv gebyrer eller et faktureret beløb, eller vælg fjern."
+    },
+    "abort": {
+      "not_loaded": "Integrationen skal være indlæst for at ændre disse indstillinger."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "stale_data": {
+        "name": "Forældede data"
+      }
+    },
+    "button": {
+      "request_full_check": {
+        "name": "Anmod om fuld kontrol"
+      }
+    },
+    "sensor": {
+      "month_energy": {
+        "name": "Opladet denne måned"
+      },
+      "package_used": {
+        "name": "Brugte pakke-kWh"
+      },
+      "package_remaining": {
+        "name": "Resterende pakke-kWh"
+      },
+      "overage_energy": {
+        "name": "Overforbrug"
+      },
+      "recorded_price": {
+        "name": "Registreret pris denne måned"
+      },
+      "overage_price": {
+        "name": "Beregnet pris for overforbrug"
+      },
+      "energy_surcharge": {
+        "name": "Energitillæg"
+      },
+      "energy_surcharge_rate": {
+        "name": "Energitillæg sats"
+      },
+      "subscription": {
+        "name": "Abonnement"
+      },
+      "extra_cost": {
+        "name": "Merudgift (skøn)"
+      },
+      "total_estimate": {
+        "name": "I alt denne måned (skøn)"
+      },
+      "previous_month_total": {
+        "name": "I alt sidste måned (skøn)"
+      },
+      "calculation_status": {
+        "name": "Beregningsstatus",
+        "state": {
+          "ok": "Fuldstændig",
+          "provisional": "Foreløbig",
+          "undetermined": "Ubestemt",
+          "not_configured": "Ikke konfigureret"
+        }
+      },
+      "latest_charge": {
+        "name": "Seneste ladning"
+      },
+      "last_sync": {
+        "name": "Seneste vellykkede synkronisering"
+      },
+      "import_status": {
+        "name": "Historikimport",
+        "state": {
+          "pending": "Afventer",
+          "running": "I gang",
+          "complete": "Færdig"
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "auth_failed": {
+      "message": "Monta afviste oplysningerne. Genautentificering er nødvendig."
+    },
+    "wrong_account": {
+      "message": "Oplysningerne tilhører en anden Monta-konto end denne integration."
+    },
+    "cannot_connect": {
+      "message": "Kunne ikke nå Monta Public API."
+    },
+    "archive_newer": {
+      "message": "Det lokale arkiv er skrevet af en nyere version af integrationen."
+    },
+    "archive_wrong_account": {
+      "message": "Det lokale arkiv tilhører en anden Monta-konto."
+    },
+    "archive_unreadable": {
+      "message": "Det lokale arkiv kunne ikke åbnes ({error})."
+    },
+    "entry_not_found": {
+      "message": "Ukendt Norlys Opladning-integration."
+    },
+    "entry_not_loaded": {
+      "message": "Norlys Opladning-integrationen er ikke indlæst."
+    }
+  },
+  "selector": {
+    "rate_status": {
+      "options": {
+        "published": "Offentliggjort",
+        "budget": "Budgetskøn"
+      }
+    }
+  },
+  "services": {
+    "request_full_check": {
+      "name": "Anmod om fuld kontrol",
+      "description": "Genlæser hele historikken måned for måned i korte, begrænsede baggrundsjob. Intet slettes.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Integration",
+          "description": "Norlys Opladning-integrationen."
+        }
+      }
+    }
+  }
+}
