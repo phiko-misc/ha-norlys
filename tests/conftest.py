@@ -7,6 +7,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.norlys_public_charging import ratelimit
@@ -30,6 +31,12 @@ from .fake_monta import CLIENT_ID, CLIENT_SECRET, USER_ID, FakeMonta
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations: Any) -> None:
     """Load the integration from custom_components."""
+
+
+@pytest.fixture
+async def copenhagen(hass: HomeAssistant) -> None:
+    """Run Home Assistant in Danish time (the test harness defaults to US/Pacific)."""
+    await hass.config.async_set_time_zone("Europe/Copenhagen")
 
 
 @pytest.fixture
@@ -100,3 +107,10 @@ def config_entry() -> MockConfigEntry:
         data=entry_data(),
         options={},
     )
+
+
+@pytest.fixture(autouse=True)
+def no_archive_io_in_event_loop(caplog: pytest.LogCaptureFixture) -> Generator[None]:
+    """Fail if archive I/O was ever attempted in the event loop (it raises and logs)."""
+    yield
+    assert "Blocking archive I/O was called from the event loop" not in caplog.text

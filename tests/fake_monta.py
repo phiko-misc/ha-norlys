@@ -228,8 +228,8 @@ class FakeMonta:
     def _issue(self) -> dict[str, Any]:
         self.token_counter += 1
         now = self.now()
-        access = f"access-{self.token_counter}"
-        refresh = f"refresh-{self.token_counter}"
+        access = f"access-{self.client_id}-{self.token_counter}"
+        refresh = f"refresh-{self.client_id}-{self.token_counter}"
         self.access_tokens[access] = now + timedelta(hours=1)
         self.refresh_tokens[refresh] = now + timedelta(days=30)
         body: dict[str, Any] = {
@@ -306,3 +306,36 @@ class FakeMonta:
 def connection_error() -> BaseException:
     """A network failure as raised by aiohttp."""
     return ClientConnectionError("simulated network failure")
+
+
+class MultiMonta:
+    """Routes requests to one of several fake accounts (account separation tests)."""
+
+    def __init__(self, *servers: FakeMonta) -> None:
+        self.servers = list(servers)
+
+    @property
+    def session(self) -> MultiMonta:
+        return self
+
+    def request(self, method: str, url: str, *, params: dict | None = None, json: dict | None = None,
+                headers: dict | None = None, timeout: Any = None) -> _RequestContext:
+        server = self._route(url, json or {}, headers or {})
+        return _RequestContext(server, method, url, params, json, headers)
+
+    def _route(self, url: str, body: dict[str, Any], headers: dict[str, str]) -> FakeMonta:
+        path = urlparse(url).path
+        if path.endswith("/auth/token"):
+            for server in self.servers:
+                if body.get("clientId") == server.client_id:
+                    return server
+        elif path.endswith("/auth/refresh"):
+            for server in self.servers:
+                if body.get("refreshToken") in server.refresh_tokens:
+                    return server
+        else:
+            token = headers.get("Authorization", "").removeprefix("Bearer ")
+            for server in self.servers:
+                if token in server.access_tokens:
+                    return server
+        return self.servers[0]
