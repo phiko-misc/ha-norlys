@@ -577,10 +577,11 @@ class Archive:
             raise
         self._conn.execute("COMMIT")
 
-    @property
+    @_reader
     def schema_version(self) -> int:
-        """Return the current schema version."""
-        return SCHEMA_VERSION
+        """Return the schema version stored in the archive file."""
+        assert self._conn is not None
+        return int(self._conn.execute("PRAGMA user_version").fetchone()[0])
 
     # -- backup freeze -----------------------------------------------------------
 
