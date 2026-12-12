@@ -18,8 +18,8 @@ from typing import Any
 
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     ConfigEntryError,
@@ -323,6 +323,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: NorlysConfigEntry) -> bo
     )
     _schedule_month_rollover(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+
+    @callback
+    def _on_stop(_event: Event) -> None:
+        # Do not start new requests while Home Assistant shuts down; every
+        # archive commit is atomic, so a stop at any point is safe.
+        engine.stop()
+
+    entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_stop))
     await _async_register_panel(hass)
     return True
 

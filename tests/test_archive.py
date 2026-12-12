@@ -1,0 +1,285 @@
+"""SQLite archive tests (blocking API, run outside the event loop)."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+from decimal import Decimal
+from pathlib import Path
+import sqlite3
+
+import pytest
+
+from custom_components.norlys_public_charging.archive import (
+    SCHEMA_VERSION,
+    Archive,
+    ArchiveAccountMismatchError,
+    ArchiveClosedError,
+    ArchiveVersionError,
+    WindowSpec,
+)
+
+from .fake_monta import make_charge
+from .helpers import utc
+
+NOW = utc(2026, 11, 20, 12)
+
+
+@pytest.fixture
+def archive(tmp_path: Path) -> Archive:
+    arc = Archive(tmp_path / "archive_test.sqlite3", "acct1")
+    arc.open()
+    yield arc
+    arc.close()
+
+
+def _charge(charge_id: int, **kwargs: object) -> dict:
+    defaults = dict(
+        created_at=utc(2026, 11, 5, 8),
+        started_at=utc(2026, 11, 5, 8),
+        stopped_at=utc(2026, 11, 5, 9),
+        updated_at=utc(2026, 11, 5, 9),
+    )
+    defaults.update(kwargs)
+    return make_charge(charge_id, **defaults)  # type: ignore[arg-type]
+
+
+def test_insert_and_read(archive: Archive) -> None:
+    stats = archive.commit_fetched([_charge(1, kwh="22.69", price="79.69")], NOW, NOW)
+    assert stats.inserted == 1 and stats.changed
+    stored = archive.get_charge(1)
+    assert stored is not None
+    assert stored.record.consumed_kwh == Decimal("22.69")
+    assert stored.record.price == Decimal("79.69")
+    assert stored.record.currency == "DKK"
+
+
+def test_newer_update_wins_and_older_never_overwrites(archive: Archive) -> None:
+    archive.commit_fetched([_charge(1, price="10.00", updated_at=utc(2026, 11, 5, 9))], NOW, NOW)
+    # Price correction with a newer updatedAt is applied and recorded as revision.
+    stats = archive.commit_fetched(
+        [_charge(1, price="12.00", updated_at=utc(2026, 11, 6, 9))], NOW, NOW
+    )
+    assert stats.updated == 1
+    assert archive.get_charge(1).record.price == Decimal("12.00")
+    assert archive.revisions_for([1]) == {1: 1}
+    # An older response (delayed page) must not overwrite the newer data.
+    stats = archive.commit_fetched(
+        [_charge(1, price="10.00", updated_at=utc(2026, 11, 5, 9))], NOW + timedelta(minutes=5),
+        NOW + timedelta(minutes=5),
+    )
+    assert stats.stale == 1 and not stats.changed
+    assert archive.get_charge(1).record.price == Decimal("12.00")
+    # A response without updatedAt cannot prove it is newer.
+    payload = _charge(1, price="9.00")
+    payload["updatedAt"] = None
+    archive.commit_fetched([payload], NOW + timedelta(hours=1), NOW + timedelta(hours=1))
+    assert archive.get_charge(1).record.price == Decimal("12.00")
+
+
+def test_identical_refetch_is_unchanged(archive: Archive) -> None:
+    archive.commit_fetched([_charge(1)], NOW, NOW)
+    stats = archive.commit_fetched([_charge(1)], NOW + timedelta(minutes=15), NOW)
+    assert stats.unchanged == 1 and not stats.changed
+
+
+def test_missing_from_api_is_flagged_never_deleted(archive: Archive) -> None:
+    archive.commit_fetched([_charge(1), _charge(2, created_at=utc(2026, 11, 6, 8))], NOW, NOW)
+    stats = archive.commit_fetched(
+        [_charge(1)], NOW, NOW, verified_range=(utc(2026, 11, 1), NOW)
+    )
+    assert stats.missing_marked == 1
+    stored = archive.get_charge(2)
+    assert stored is not None and stored.missing_since is not None
+    assert archive.counts()["total"] == 2
+    # It comes back: the flag is cleared and counted as a change.
+    stats = archive.commit_fetched(
+        [_charge(1), _charge(2, created_at=utc(2026, 11, 6, 8))], NOW, NOW,
+        verified_range=(utc(2026, 11, 1), NOW),
+    )
+    assert stats.missing_cleared == 1 and stats.changed
+    assert archive.get_charge(2).missing_since is None
+
+
+def test_charges_outside_verified_range_are_not_flagged(archive: Archive) -> None:
+    archive.commit_fetched([_charge(1, created_at=utc(2026, 9, 1, 8))], NOW, NOW)
+    archive.commit_fetched([], NOW, NOW, verified_range=(utc(2026, 10, 1), NOW))
+    assert archive.get_charge(1).missing_since is None
+
+
+def test_month_attribution_by_stop_time(archive: Archive) -> None:
+    archive.commit_fetched(
+        [
+            # Created in October, stopped 00:30 local time on 1 November.
+            _charge(1, created_at=utc(2026, 10, 31, 22), started_at=utc(2026, 10, 31, 22),
+                    stopped_at=utc(2026, 10, 31, 23, 30)),
+            _charge(2, stopped_at=utc(2026, 11, 30, 22, 59)),
+            _charge(3, stopped_at=utc(2026, 11, 30, 23, 0)),  # 00:00 local, December
+        ],
+        NOW,
+        NOW,
+    )
+    november = archive.month_charges(utc(2026, 10, 31, 23), utc(2026, 11, 30, 23))
+    assert sorted(c.record.charge_id for c in november) == [1, 2]
+
+
+def test_windows_closed_only_when_fully_verified(archive: Archive) -> None:
+    spec = WindowSpec("2026-11", utc(2026, 10, 31, 23), utc(2026, 11, 30, 23), fully_covered=True)
+    archive.commit_fetched([], NOW, NOW, windows=[spec])
+    assert archive.windows()["2026-11"].verified_closed is False  # month not over yet
+    later = utc(2026, 12, 1, 0)
+    archive.commit_fetched([], later, later, windows=[spec])
+    assert archive.windows()["2026-11"].verified_closed is True
+
+
+def test_coverage_override_is_audited(archive: Archive) -> None:
+    archive.commit_fetched([_charge(1)], NOW, NOW)
+    assert archive.set_coverage(1, False, "tredjepartslader", NOW)
+    stored = archive.get_charge(1)
+    assert stored.covered is False and stored.coverage_note == "tredjepartslader"
+    assert archive.audit_entries()[0].kind == "session_coverage"
+    assert archive.set_coverage(999, False, None, NOW) is False
+
+
+def test_terms_periods_and_audit(archive: Archive) -> None:
+    archive.add_terms(valid_from="2026-01", plan_name="Oplad Ude 15", included_kwh=Decimal(250),
+                      subscription_dkk=Decimal(499), eligibility_confirmed=True, now=NOW)
+    archive.add_terms(valid_from="2026-12", plan_name="Oplad Ude 25", included_kwh=Decimal(400),
+                      subscription_dkk=Decimal(699), eligibility_confirmed=True, now=NOW)
+    terms = archive.list_terms()
+    assert [(t.valid_from, t.valid_to) for t in terms] == [("2026-01", "2026-11"), ("2026-12", None)]
+    # Re-entering the same start month supersedes instead of duplicating.
+    archive.add_terms(valid_from="2026-12", plan_name="Oplad Ude 25", included_kwh=Decimal(400),
+                      subscription_dkk=Decimal(649), eligibility_confirmed=True, now=NOW)
+    terms = archive.list_terms()
+    assert len(terms) == 2 and terms[1].subscription_dkk == Decimal(649)
+    # A period inserted before a later one ends before it.
+    archive.add_terms(valid_from="2026-06", plan_name="Test", included_kwh=Decimal(100),
+                      subscription_dkk=Decimal(1), eligibility_confirmed=False, now=NOW)
+    terms = archive.list_terms()
+    assert [(t.valid_from, t.valid_to) for t in terms] == [
+        ("2026-01", "2026-05"), ("2026-06", "2026-11"), ("2026-12", None)
+    ]
+    kinds = {entry.kind for entry in archive.audit_entries(50)}
+    assert {"terms_added", "terms_closed", "terms_superseded"} <= kinds
+    with pytest.raises(ValueError):
+        archive.add_terms(valid_from="2026-13", plan_name="x", included_kwh=Decimal(1),
+                          subscription_dkk=Decimal(1), eligibility_confirmed=True, now=NOW)
+
+
+def test_surcharges_and_month_extras(archive: Archive) -> None:
+    archive.set_surcharge("2026-11", Decimal("1.35"), "published", "norlys.dk", NOW)
+    archive.set_surcharge("2026-12", Decimal("1.10"), "budget", None, NOW)
+    assert archive.list_surcharges()["2026-11"].rate_dkk_per_kwh == Decimal("1.35")
+    assert archive.remove_surcharge("2026-12", NOW)
+    assert "2026-12" not in archive.list_surcharges()
+    archive.set_month_extras("2026-11", fees_dkk=Decimal("6.75"), invoiced_dkk=None,
+                             invoice_confirmed=True, note=None, now=NOW)
+    extras = archive.list_month_extras()["2026-11"]
+    # A confirmation without an amount is not stored as confirmed.
+    assert extras.invoice_confirmed is False
+
+
+def test_reopen_and_account_mismatch(tmp_path: Path) -> None:
+    path = tmp_path / "a.sqlite3"
+    arc = Archive(path, "acct1")
+    arc.open()
+    arc.commit_fetched([_charge(1)], NOW, NOW)
+    arc.close()
+    again = Archive(path, "acct1")
+    again.open()
+    assert again.get_charge(1) is not None
+    again.close()
+    other = Archive(path, "acct2")
+    with pytest.raises(ArchiveAccountMismatchError):
+        other.open()
+
+
+def test_newer_schema_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "a.sqlite3"
+    arc = Archive(path, "acct1")
+    arc.open()
+    arc.close()
+    with sqlite3.connect(path) as conn:
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    with pytest.raises(ArchiveVersionError):
+        Archive(path, "acct1").open()
+
+
+def test_migration_from_older_schema_keeps_backup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An upgrade copies the old file before running a newer migration."""
+    from custom_components.norlys_public_charging import archive as archive_module
+
+    path = tmp_path / "a.sqlite3"
+    arc = Archive(path, "acct1")
+    arc.open()
+    arc.commit_fetched([_charge(1)], NOW, NOW)
+    arc.close()
+    migrations = dict(archive_module.MIGRATIONS)
+    migrations[SCHEMA_VERSION + 1] = ("ALTER TABLE charges ADD COLUMN test_extra TEXT",)
+    monkeypatch.setattr(archive_module, "MIGRATIONS", migrations)
+    monkeypatch.setattr(archive_module, "SCHEMA_VERSION", SCHEMA_VERSION + 1)
+    upgraded = Archive(path, "acct1")
+    upgraded.open()
+    assert upgraded.get_charge(1) is not None
+    upgraded.close()
+    assert (tmp_path / f"a.sqlite3.schema{SCHEMA_VERSION}.bak").exists()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION + 1
+
+
+def test_closed_archive_raises(tmp_path: Path) -> None:
+    arc = Archive(tmp_path / "a.sqlite3", "acct1")
+    arc.open()
+    arc.close()
+    with pytest.raises(ArchiveClosedError):
+        arc.get_charge(1)
+
+
+async def test_archive_refuses_event_loop_calls(tmp_path: Path) -> None:
+    """Blocking database work must never run in the event loop."""
+    arc = Archive(tmp_path / "a.sqlite3", "acct1")
+    with pytest.raises(RuntimeError, match="event loop"):
+        arc.open()
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(None, arc.open)
+    with pytest.raises(RuntimeError, match="event loop"):
+        arc.counts()
+    await loop.run_in_executor(None, arc.close)
+
+
+def test_freeze_blocks_writes_until_thaw(archive: Archive) -> None:
+    import threading
+
+    archive.freeze_writes()
+    done = threading.Event()
+
+    def writer() -> None:
+        archive.commit_fetched([_charge(1)], NOW, NOW)
+        done.set()
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+    assert not done.wait(0.3)
+    assert archive.get_charge(1) is None  # reads still work
+    archive.thaw_writes()
+    assert done.wait(5)
+    thread.join()
+    assert archive.get_charge(1) is not None
+
+
+def test_hourly_totals_skip_unknown_energy(archive: Archive) -> None:
+    archive.commit_fetched(
+        [
+            _charge(1, stopped_at=utc(2026, 11, 5, 9, 10), kwh="10", price="30"),
+            _charge(2, stopped_at=utc(2026, 11, 5, 9, 50), kwh="5", price="15"),
+            _charge(3, stopped_at=utc(2026, 11, 5, 10, 5), kwh=None, price="15"),
+            _charge(4, stopped_at=utc(2026, 11, 5, 11, 5), kwh="2", price="1", currency="EUR"),
+        ],
+        NOW,
+        NOW,
+    )
+    totals = archive.hourly_totals()
+    assert totals[0][1:] == (Decimal(15), Decimal(45))
+    assert len(totals) == 2
+    assert totals[1][1:] == (Decimal(2), Decimal(0))

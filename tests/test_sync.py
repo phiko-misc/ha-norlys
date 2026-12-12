@@ -1,0 +1,397 @@
+"""Sync engine tests: rolling window, resumable background jobs, failures."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from custom_components.norlys_public_charging.api import (
+    MontaAuthError,
+    MontaClient,
+    MontaConnectionError,
+)
+from custom_components.norlys_public_charging.archive import KIND_FULL_CHECK, Archive
+from custom_components.norlys_public_charging.billing import month_bounds_utc
+from custom_components.norlys_public_charging.ratelimit import RateLimiter
+from custom_components.norlys_public_charging.sync import (
+    IMPORT_COMPLETE,
+    META_FULL_LAST,
+    META_IMPORT_STATE,
+    PaginationError,
+    SyncEngine,
+)
+
+from .fake_monta import CLIENT_ID, CLIENT_SECRET, FakeMonta, connection_error, make_charge
+from .helpers import CPH, FakeClock, run_blocking, utc
+
+
+class Env:
+    """Archive + fake server + engine with a controllable clock."""
+
+    def __init__(self, tmp_path: Path, start: datetime) -> None:
+        self.clock = FakeClock(start)
+        self.server = FakeMonta(now=self.clock)
+        self.path = tmp_path / "archive.sqlite3"
+        self.archive = Archive(self.path, "acct")
+        self.changes = 0
+        self.auth_failures = 0
+        self.sleeps: list[float] = []
+        self.engine: SyncEngine
+
+    async def open(self) -> None:
+        await run_blocking(self.archive.open)
+        self.engine = self.new_engine()
+
+    def new_engine(self) -> SyncEngine:
+        client = MontaClient(
+            self.server.session,  # type: ignore[arg-type]
+            CLIENT_ID,
+            CLIENT_SECRET,
+            RateLimiter(10_000, clock=self._monotonic, sleep=self._sleep),
+            now=self.clock,
+        )
+
+        def on_change(_stats: Any) -> None:
+            self.changes += 1
+
+        def on_auth_failed() -> None:
+            self.auth_failures += 1
+
+        return SyncEngine(
+            self.archive, client, CPH, run_blocking, now=self.clock,
+            on_change=on_change, on_auth_failed=on_auth_failed,
+        )
+
+    def _monotonic(self) -> float:
+        return self.clock().timestamp()
+
+    async def _sleep(self, seconds: float) -> None:
+        # The limiter's waits advance the fake clock instead of real time.
+        self.sleeps.append(seconds)
+        self.clock.advance(seconds=seconds)
+
+    async def close(self) -> None:
+        await run_blocking(self.archive.close)
+
+    async def drain(self, max_steps: int = 5000) -> int:
+        """Run background steps until there is nothing left to do."""
+        for step in range(max_steps):
+            if not await self.engine._step():  # noqa: SLF001
+                return step
+        raise AssertionError("background work did not finish")
+
+    async def meta(self) -> dict[str, Any]:
+        return await run_blocking(self.archive.get_all_meta)
+
+    async def count(self) -> int:
+        return (await run_blocking(self.archive.counts))["total"]
+
+
+@pytest.fixture
+async def env(tmp_path: Path) -> Env:
+    environment = Env(tmp_path, utc(2026, 11, 20, 12))
+    await environment.open()
+    yield environment
+    await environment.close()
+
+
+def _history(server: FakeMonta, first: datetime, months: int, per_month: int, start_id: int = 1) -> int:
+    """Add synthetic completed charges spread over ``months`` months."""
+    charge_id = start_id
+    year, month = first.year, first.month
+    for _ in range(months):
+        for index in range(per_month):
+            created = datetime(year, month, 1 + index % 18, 7, 0, tzinfo=first.tzinfo) + timedelta(
+                minutes=index
+            )
+            server.add(
+                make_charge(
+                    charge_id,
+                    created_at=created,
+                    started_at=created + timedelta(minutes=1),
+                    stopped_at=created + timedelta(hours=2),
+                    kwh="10.5",
+                    price="36.75",
+                )
+            )
+            charge_id += 1
+        month += 1
+        if month == 13:
+            year, month = year + 1, 1
+    return charge_id - start_id
+
+
+# ---------------------------------------------------------------------------
+# Rolling sync
+# ---------------------------------------------------------------------------
+
+
+async def test_rolling_sync_paginates_fixed_window(env: Env) -> None:
+    added = _history(env.server, utc(2026, 10, 1), 2, 120)
+    stats = await env.engine.async_rolling_sync()
+    assert stats.inserted == added
+    charge_requests = [p for m, path, p in env.server.requests if path == "/charges"]
+    assert len(charge_requests) == 3  # 240 charges, 100 per page
+    # Fixed window: start of the previous local month until "now", same on every page.
+    assert {p["fromDate"] for p in charge_requests} == {"2026-09-30T22:00:00Z"}
+    assert {p["toDate"] for p in charge_requests} == {"2026-11-20T12:00:00Z"}
+    assert [p["page"] for p in charge_requests] == [0, 1, 2]
+    meta = await env.meta()
+    assert meta["last_rolling_success"] == "2026-11-20T12:00:00+00:00"
+
+
+async def test_rolling_sync_restarts_when_pages_change(env: Env) -> None:
+    _history(env.server, utc(2026, 11, 1), 1, 150)
+    calls = {"n": 0}
+
+    def before_page(params: dict[str, Any]) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:  # a new charge appears between page 0 and page 1
+            env.server.add(make_charge(5000, created_at=utc(2026, 11, 20, 11)))
+
+    env.server.before_page = before_page
+    stats = await env.engine.async_rolling_sync()
+    assert stats.inserted == 151
+    assert await env.count() == 151
+
+
+async def test_rolling_sync_gives_up_on_persistent_inconsistency(env: Env) -> None:
+    _history(env.server, utc(2026, 11, 1), 1, 150)
+    counter = {"id": 10_000}
+
+    def before_page(params: dict[str, Any]) -> None:
+        counter["id"] += 1
+        env.server.add(make_charge(counter["id"], created_at=utc(2026, 11, 20, 11)))
+
+    env.server.before_page = before_page
+    with pytest.raises(PaginationError):
+        await env.engine.async_rolling_sync()
+    assert await env.count() == 0  # nothing partial was committed
+
+
+async def test_rolling_sync_network_error_keeps_archive(env: Env) -> None:
+    _history(env.server, utc(2026, 11, 1), 1, 5)
+    await env.engine.async_rolling_sync()
+    env.server.inject("/charges", exception=connection_error())
+    with pytest.raises(MontaConnectionError):
+        await env.engine.async_rolling_sync()
+    assert env.engine.status.last_error == "connection"
+    assert await env.count() == 5
+
+
+async def test_rolling_sync_auth_error(env: Env) -> None:
+    env.server.revoked = True
+    with pytest.raises(MontaAuthError):
+        await env.engine.async_rolling_sync()
+    assert env.engine.status.auth_failed
+
+
+async def test_month_change_closes_previous_month(env: Env) -> None:
+    _history(env.server, utc(2026, 11, 1), 1, 3)
+    env.clock.value = utc(2026, 11, 30, 23, 5)  # 00:05 local on 1 December
+    await env.engine.async_rolling_sync()
+    windows = await run_blocking(env.archive.windows)
+    assert windows["2026-11"].verified_closed is True
+    assert windows["2026-12"].verified_closed is False
+
+
+# ---------------------------------------------------------------------------
+# Initial import
+# ---------------------------------------------------------------------------
+
+
+async def test_import_many_years_with_bounded_requests(env: Env) -> None:
+    added = _history(env.server, utc(2020, 1, 1), 83, 4)  # Jan 2020 – Nov 2026
+    steps = await env.drain()
+    assert await env.count() == added
+    meta = await env.meta()
+    assert meta[META_IMPORT_STATE] == IMPORT_COMPLETE
+    assert meta["import_oldest_window"] == "2020-01"
+    # One request per step: the import never fetched more than one page at a time.
+    charge_requests = env.server.count("/charges", "GET")
+    assert charge_requests <= steps
+    # Every request used a fixed window of at most one month (plus discovery).
+    windows = [p for m, path, p in env.server.requests if path == "/charges" and p["perPage"] == 100]
+    for params in windows:
+        start = datetime.strptime(params["fromDate"], "%Y-%m-%dT%H:%M:%SZ")
+        end = datetime.strptime(params["toDate"], "%Y-%m-%dT%H:%M:%SZ")
+        assert end - start <= timedelta(days=31, hours=1)
+    # The rolling sync afterwards only asks for the bounded recent window.
+    env.server.requests.clear()
+    await env.engine.async_rolling_sync()
+    rolling = [p for m, path, p in env.server.requests if path == "/charges"]
+    assert len(rolling) == 1 and rolling[0]["fromDate"] == "2026-09-30T22:00:00Z"
+
+
+async def test_import_resumes_after_restart(env: Env) -> None:
+    added = _history(env.server, utc(2026, 9, 1), 3, 230)  # 3 pages per month
+    for _ in range(3):  # discovery + first two pages of the newest month
+        await env.engine._step()  # noqa: SLF001
+    assert await env.count() == 0  # nothing committed before a window is complete
+    jobs = await run_blocking(env.archive.active_jobs)
+    assert any(job.next_page == 2 for job in jobs)
+    # "Restart": a new engine and client on the same archive.
+    env.engine = env.new_engine()
+    await env.drain()
+    assert await env.count() == added
+    # The resumed job continued at page 2 instead of starting over.
+    pages = [p["page"] for m, path, p in env.server.requests
+             if path == "/charges" and p.get("fromDate") == "2026-10-31T23:00:00Z"]
+    assert pages[:3] == [0, 1, 2]
+
+
+async def test_import_restarts_window_on_duplicate_ids(env: Env) -> None:
+    added = _history(env.server, utc(2026, 11, 1), 1, 150)
+    original = env.server._charges  # noqa: SLF001
+    state = {"done": False}
+
+    def duplicating(params: dict[str, Any]):  # type: ignore[no-untyped-def]
+        response = original(params)
+        if params.get("page") == 1 and params.get("perPage") == 100 and not state["done"]:
+            state["done"] = True
+            body = response._text  # noqa: SLF001
+            first_page = original({**params, "page": 0})
+            # Replace page 1 by a copy of page 0 items (same ids twice), keep meta.
+            import json
+
+            data = json.loads(body)
+            data["data"] = json.loads(first_page._text)["data"][: len(data["data"])]  # noqa: SLF001
+            response._text = json.dumps(data)  # noqa: SLF001
+        return response
+
+    env.server._charges = duplicating  # type: ignore[method-assign]  # noqa: SLF001
+    await env.drain()
+    assert state["done"]
+    assert await env.count() == 0  # the inconsistent pass was not committed
+    assert "duplicate_id" in (env.engine.status.last_background_error or "")
+    env.clock.advance(seconds=31)  # restarted jobs wait briefly before the next pass
+    await env.drain()
+    assert await env.count() == added
+
+
+async def test_background_429_defers_without_spinning(env: Env) -> None:
+    _history(env.server, utc(2026, 11, 1), 1, 5)
+    await env.engine._step()  # discovery  # noqa: SLF001
+    env.server.inject("/charges", status=429, body={"message": "slow"}, headers={"Retry-After": "120"})
+    assert await env.engine._step()  # noqa: SLF001
+    assert env.engine.status.rate_limited_until == utc(2026, 11, 20, 12, 2)
+    requests_before = len(env.server.requests)
+    # Until the pause is over, no job is due: the worker idles instead of polling.
+    assert not await env.engine._step()  # noqa: SLF001
+    assert len(env.server.requests) == requests_before
+    earliest = await run_blocking(env.archive.earliest_not_before)
+    assert earliest == utc(2026, 11, 20, 12, 2)
+    env.clock.advance(seconds=121)
+    await env.drain()
+    assert await env.count() == 5
+
+
+async def test_background_network_errors_back_off(env: Env) -> None:
+    _history(env.server, utc(2026, 11, 1), 1, 5)
+    await env.engine._step()  # noqa: SLF001
+    env.server.inject("/charges", exception=connection_error())
+    await env.engine._step()  # noqa: SLF001
+    assert env.engine.status.last_background_error == "connection"
+    assert not await env.engine._step()  # backing off  # noqa: SLF001
+    env.clock.advance(minutes=2)
+    await env.drain()
+    assert await env.count() == 5
+
+
+async def test_background_auth_failure_stops_worker(env: Env) -> None:
+    env.server.revoked = True
+    await env.engine.async_run_background()  # returns instead of looping
+    assert env.auth_failures == 1
+    assert env.engine.status.auth_failed
+
+
+# ---------------------------------------------------------------------------
+# Old open sessions, missing records, full check
+# ---------------------------------------------------------------------------
+
+
+async def test_old_open_session_is_checked_individually(env: Env) -> None:
+    created = utc(2026, 7, 10, 8)
+    env.server.add(make_charge(77, created_at=created, started_at=created, stopped_at=None,
+                               kwh="3.1", price=None, state="charging"))
+    env.server.add(make_charge(78, created_at=created + timedelta(hours=1)))
+    await env.drain()
+    stored = await run_blocking(env.archive.get_charge, 77)
+    assert stored.record.state == "charging"
+    # Later the session finished.
+    env.server.add(make_charge(77, created_at=created, started_at=created,
+                               stopped_at=created + timedelta(hours=5), kwh="30.2", price="105.70",
+                               updated_at=utc(2026, 11, 20, 13)))
+    env.server.requests.clear()
+    env.clock.advance(hours=2)
+    await env.drain()
+    single = [path for m, path, p in env.server.requests if path == "/charges/77"]
+    assert single == ["/charges/77"]
+    stored = await run_blocking(env.archive.get_charge, 77)
+    assert stored.record.state == "completed"
+    assert str(stored.record.consumed_kwh) == "30.2"
+
+
+async def test_open_session_404_is_flagged_not_deleted(env: Env) -> None:
+    created = utc(2026, 6, 10, 8)
+    env.server.add(make_charge(88, created_at=created, started_at=created, stopped_at=None,
+                               state="charging"))
+    await env.drain()
+    del env.server.charges[88]
+    env.clock.advance(hours=2)
+    await env.drain()
+    stored = await run_blocking(env.archive.get_charge, 88)
+    assert stored is not None and stored.missing_since is not None
+
+
+async def test_full_check_runs_as_month_jobs(env: Env) -> None:
+    _history(env.server, utc(2026, 6, 1), 6, 3)
+    await env.drain()
+    env.server.requests.clear()
+    await env.engine.async_request_full_check()
+    progress = await env.engine.async_progress()
+    assert progress.full_check_requested
+    await env.drain()
+    windows = [p["fromDate"] for m, path, p in env.server.requests
+               if path == "/charges" and p["perPage"] == 100]
+    expected = {
+        month_bounds_utc(month, CPH)[0].strftime("%Y-%m-%dT%H:%M:%SZ")
+        for month in ("2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11")
+    }
+    # One short job (one request here) per month, each with its own fixed window.
+    assert set(windows) == expected
+    assert len(windows) == len(expected)
+    meta = await env.meta()
+    assert meta.get(META_FULL_LAST) is not None
+    assert meta.get("full_check_run_id") is None
+    progress = await env.engine.async_progress()
+    assert progress.full_check_running is False
+    jobs = await run_blocking(env.archive.active_jobs, KIND_FULL_CHECK)
+    assert jobs == []
+
+
+async def test_full_check_flags_deleted_records_but_keeps_them(env: Env) -> None:
+    _history(env.server, utc(2026, 8, 1), 2, 3)
+    await env.drain()
+    removed = next(iter(env.server.charges))
+    del env.server.charges[removed]
+    await env.engine.async_request_full_check()
+    await env.drain()
+    stored = await run_blocking(env.archive.get_charge, removed)
+    assert stored is not None and stored.missing_since is not None
+    assert await env.count() == 6
+
+
+async def test_full_check_due_after_interval(env: Env) -> None:
+    _history(env.server, utc(2026, 10, 1), 1, 2)
+    await env.drain()
+    env.clock.advance(days=31)
+    env.server.requests.clear()
+    await env.drain()
+    # Each month of the history is checked again, one window per job.
+    months = {p["fromDate"] for m, path, p in env.server.requests
+              if path == "/charges" and p["perPage"] == 100}
+    assert month_bounds_utc("2026-10", CPH)[0].strftime("%Y-%m-%dT%H:%M:%SZ") in months

@@ -644,7 +644,7 @@ class Archive:
     ) -> None:
         row = conn.execute(
             "SELECT updated_ts, updated_at, state, consumed_kwh, price, currency, "
-            "stopped_at, raw_json, fetched_at FROM charges WHERE charge_id = ?",
+            "stopped_at, raw_json, fetched_at, missing_since FROM charges WHERE charge_id = ?",
             (record.charge_id,),
         ).fetchone()
         now_iso = _iso(now)
@@ -700,6 +700,10 @@ class Archive:
         else:
             newer = stored_fetched is None or fetched_at >= stored_fetched
 
+        if row["missing_since"] is not None:
+            # Returned by the API again: no longer missing.
+            stats.missing_cleared += 1
+            stats.changed_ids.add(record.charge_id)
         if not newer:
             conn.execute(
                 "UPDATE charges SET last_seen_at = ?, missing_since = NULL WHERE charge_id = ?",

@@ -1,0 +1,213 @@
+{
+  "_note": "Testdata. Afledt af en redigeret Monta /charges-udtræk for november 2026; id'er er syntetiske og tilføjes af testene. Må ikke importeres som faktiske kontoposter.",
+  "period": "2026-11",
+  "source_meta": {
+    "itemCount": 29,
+    "currentPage": 0,
+    "perPage": 100,
+    "totalPageCount": 1,
+    "totalItemCount": 29
+  },
+  "rows": [
+    {
+      "stopped_at": "2026-11-08T16:34:49Z",
+      "consumed_kwh": "22.69",
+      "recorded_price_dkk": "79.69"
+    },
+    {
+      "stopped_at": "2026-11-10T14:38:21Z",
+      "consumed_kwh": "0.00",
+      "recorded_price_dkk": "0.00"
+    },
+    {
+      "stopped_at": "2026-11-10T15:03:31Z",
+      "consumed_kwh": "25.17",
+      "recorded_price_dkk": "88.38"
+    },
+    {
+      "stopped_at": "2026-11-12T19:31:45Z",
+      "consumed_kwh": "23.25",
+      "recorded_price_dkk": "81.65"
+    },
+    {
+      "stopped_at": "2026-11-12T19:34:40Z",
+      "consumed_kwh": "0.55",
+      "recorded_price_dkk": "1.93"
+    },
+    {
+      "stopped_at": "2026-11-12T19:40:41Z",
+      "consumed_kwh": "0.00",
+      "recorded_price_dkk": "0.00"
+    },
+    {
+      "stopped_at": "2026-11-12T19:46:55Z",
+      "consumed_kwh": "0.87",
+      "recorded_price_dkk": "3.05"
+    },
+    {
+      "stopped_at": "2026-11-14T12:08:04Z",
+      "consumed_kwh": "38.25",
+      "recorded_price_dkk": "134.32"
+    },
+    {
+      "stopped_at": "2026-11-14T19:36:41Z",
+      "consumed_kwh": "15.13",
+      "recorded_price_dkk": "53.12"
+    },
+    {
+      "stopped_at": "2026-11-14T20:36:23Z",
+      "consumed_kwh": "7.58",
+      "recorded_price_dkk": "26.61"
+    },
+    {
+      "stopped_at": "2026-11-14T21:04:40Z",
+      "consumed_kwh": "10.61",
+      "recorded_price_dkk": "37.25"
+    },
+    {
+      "stopped_at": "2026-11-15T21:14:26Z",
+      "consumed_kwh": "31.99",
+      "recorded_price_dkk": "112.36"
+    },
+    {
+      "stopped_at": "2026-11-17T20:16:38Z",
+      "consumed_kwh": "50.59",
+      "recorded_price_dkk": "177.68"
+    },
+    {
+      "stopped_at": "2026-11-18T17:18:39Z",
+      "consumed_kwh": "17.25",
+      "recorded_price_dkk": "60.57"
+    },
+    {
+      "stopped_at": "2026-11-19T13:47:27Z",
+      "consumed_kwh": "21.09",
+      "recorded_price_dkk": "74.06"
+    },
+    {
+      "stopped_at": "2026-11-21T11:36:01Z",
+      "consumed_kwh": "22.20",
+      "recorded_price_dkk": "77.97"
+    },
+    {
+      "stopped_at": "2026-11-22T17:46:20Z",
+      "consumed_kwh": "35.18",
+      "recorded_price_dkk": "123.56"
+    },
+    {
+      "stopped_at": "2026-11-23T15:22:57Z",
+      "consumed_kwh": "23.58",
+      "recorded_price_dkk": "82.80"
+    },
+    {
+      "stopped_at": "2026-11-24T15:03:59Z",
+      "consumed_kwh": "41.37",
+      "recorded_price_dkk": "145.28"
+    },
+    {
+      "stopped_at": "2026-11-26T18:04:42Z",
+      "consumed_kwh": "16.68",
+      "recorded_price_dkk": "58.57"
+    },
+    {
+      "stopped_at": "2026-11-27T11:27:23Z",
+      "consumed_kwh": "11.44",
+      "recorded_price_dkk": "40.16"
+    },
+    {
+      "stopped_at": "2026-11-27T15:06:34Z",
+      "consumed_kwh": "3.20",
+      "recorded_price_dkk": "11.23"
+    },
+    {
+      "stopped_at": "2026-11-28T14:14:59Z",
+      "consumed_kwh": "19.02",
+      "recorded_price_dkk": "66.78"
+    },
+    {
+      "stopped_at": "2026-11-28T14:26:45Z",
+      "consumed_kwh": "0.00",
+      "recorded_price_dkk": "0.00"
+    },
+    {
+      "stopped_at": "2026-11-28T14:28:16Z",
+      "consumed_kwh": "0.00",
+      "recorded_price_dkk": "0.00"
+    },
+    {
+      "stopped_at": "2026-11-28T14:32:46Z",
+      "consumed_kwh": "0.00",
+      "recorded_price_dkk": "0.00"
+    },
+    {
+      "stopped_at": "2026-11-28T14:35:04Z",
+      "consumed_kwh": "0.00",
+      "recorded_price_dkk": "0.00"
+    },
+    {
+      "stopped_at": "2026-11-28T15:41:06Z",
+      "consumed_kwh": "7.20",
+      "recorded_price_dkk": "22.42"
+    },
+    {
+      "stopped_at": "2026-11-30T06:57:33Z",
+      "consumed_kwh": "37.83",
+      "recorded_price_dkk": "132.86"
+    }
+  ],
+  "summary": {
+    "record_count": 29,
+    "positive_energy_records": 23,
+    "zero_energy_records": 6,
+    "consumed_kwh": 482.72,
+    "recorded_price_dkk": 1692.3,
+    "weighted_recorded_price_per_kwh_dkk": 3.51
+  },
+  "energy_surcharge": {
+    "month": "2026-11",
+    "dkk_per_used_included_kwh": "1.35",
+    "basis": "Offentliggjort",
+    "source": "https://norlys.dk/kundeservice/opladning/energitillaeg/"
+  },
+  "standard_plan_assumptions": [
+    {
+      "name": "Oplad Ude 15",
+      "included_kwh": 250,
+      "subscription_dkk": 499
+    },
+    {
+      "name": "Oplad Ude 25",
+      "included_kwh": 400,
+      "subscription_dkk": 699
+    }
+  ],
+  "scenarios": [
+    {
+      "plan": "Oplad Ude 15",
+      "included_kwh": 250,
+      "subscription_dkk": 499.0,
+      "overage_kwh": 232.72,
+      "overage_estimate_dkk": 814.37,
+      "energy_surcharge_dkk": 337.5,
+      "extra_estimate_dkk": 1151.87,
+      "total_estimate_dkk": 1650.87,
+      "quota_crossed_session_stopped_at": "2026-11-19T13:47:27Z"
+    },
+    {
+      "plan": "Oplad Ude 25",
+      "included_kwh": 400,
+      "subscription_dkk": 699.0,
+      "overage_kwh": 82.72,
+      "overage_estimate_dkk": 287.6,
+      "energy_surcharge_dkk": 540.0,
+      "extra_estimate_dkk": 827.6,
+      "total_estimate_dkk": 1526.6,
+      "quota_crossed_session_stopped_at": "2026-11-26T18:04:42Z"
+    }
+  ],
+  "wallet_settlement_example": {
+    "description": "Operatørtransaktion – Afregning på Wallet-saldo",
+    "amount_dkk": "1692.31",
+    "classification": "Wallet-udligning; kundens endelige fakturabeløb er ikke dokumenteret af posten"
+  }
+}

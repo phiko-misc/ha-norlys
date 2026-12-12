@@ -1,0 +1,4 @@
+# Test requirements. pytest-homeassistant-custom-component pins a matching
+# Home Assistant version; the panel needs the frontend package at test time.
+pytest-homeassistant-custom-component==0.13.375
+home-assistant-frontend==20260930.5
