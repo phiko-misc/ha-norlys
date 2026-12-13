@@ -16,6 +16,7 @@ from .billing import (
     ISSUE_MISSING_FROM_API,
     ISSUE_OPEN_SESSIONS,
     ISSUE_SYNC_INCOMPLETE,
+    ISSUE_UNREADABLE_ITEMS,
     MIN_MONTH,
     BillingSession,
     EnergySurcharge,
@@ -80,11 +81,29 @@ def month_sync_issues(
 
     A finished month is only complete when the createdAt windows of the month
     and the month before were both verified after they ended (sessions can
-    start in one month and stop in the next).
+    start in one month and stop in the next). For the same reason, a charge
+    without a usable id in either window concerns the month.
     """
     current = month_of(now, tz)
     if month > current:
         return []
+    issues = _sync_completeness_issues(month, current, now, windows, meta, stale_after)
+    if any(
+        (row := windows.get(key)) is not None and row.unreadable_items > 0
+        for key in (add_months(month, -1), month)
+    ):
+        issues.append(ISSUE_UNREADABLE_ITEMS)
+    return issues
+
+
+def _sync_completeness_issues(
+    month: str,
+    current: str,
+    now: datetime,
+    windows: Mapping[str, WindowRow],
+    meta: Mapping[str, Any],
+    stale_after: timedelta,
+) -> list[str]:
     import_complete = meta.get(META_IMPORT_STATE) == IMPORT_COMPLETE
     oldest = meta.get(META_IMPORT_OLDEST)
     if month < current:

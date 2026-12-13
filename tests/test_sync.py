@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta
 import json
+import logging
 from pathlib import Path
 import sqlite3
 from typing import Any
@@ -17,8 +18,13 @@ from custom_components.norlys_public_charging.api import (
     MontaConnectionError,
 )
 from custom_components.norlys_public_charging.archive import KIND_FULL_CHECK, Archive
-from custom_components.norlys_public_charging.billing import month_bounds_utc
+from custom_components.norlys_public_charging.billing import (
+    ISSUE_UNREADABLE_ITEMS,
+    month_bounds_utc,
+)
+from custom_components.norlys_public_charging.history import month_detail
 from custom_components.norlys_public_charging.ratelimit import RateLimiter
+from custom_components.norlys_public_charging.snapshot import build_snapshot
 from custom_components.norlys_public_charging.sync import (
     ERROR_INCONSISTENT,
     IMPORT_COMPLETE,
@@ -721,3 +727,138 @@ async def test_full_check_due_after_interval(env: Env) -> None:
     months = {p["fromDate"] for m, path, p in env.server.requests
               if path == "/charges" and p["perPage"] == 100}
     assert month_bounds_utc("2026-10", CPH)[0].strftime("%Y-%m-%dT%H:%M:%SZ") in months
+
+
+# ---------------------------------------------------------------------------
+# Charges without a usable id
+# ---------------------------------------------------------------------------
+
+
+def _unreadable(created: datetime, charge_id: Any = "²") -> dict[str, Any]:
+    """A charge whose id is not a usable number (e.g. a superscript digit)."""
+    payload = make_charge(
+        990, created_at=created, started_at=created,
+        stopped_at=created + timedelta(hours=2), kwh="7", price="24.50",
+    )
+    payload["id"] = charge_id
+    return payload
+
+
+async def _month_issues(env: Env) -> tuple[list[str], list[str]]:
+    snapshot = await run_blocking(
+        lambda: build_snapshot(env.archive, CPH, env.clock(), timedelta(hours=6))
+    )
+    return snapshot.current.issues, snapshot.previous.issues
+
+
+async def test_unreadable_charge_is_counted_and_flags_its_months(
+    env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    _history(env.server, utc(2026, 10, 1), 2, 3)  # October and November
+    await env.engine.async_rolling_sync()
+    env.server.charges["bad"] = _unreadable(utc(2026, 11, 19, 7, 30))
+    del env.server.charges[1]  # a stored October charge disappears at the same time
+    for _ in range(2):
+        env.clock.advance(minutes=15)
+        stats = await env.engine.async_rolling_sync()  # not an inconsistent window
+    assert stats.invalid == 1
+    assert env.engine.status.last_error is None
+    assert await env.count() == 6
+    windows = await run_blocking(env.archive.windows)
+    assert (windows["2026-10"].unreadable_items, windows["2026-11"].unreadable_items) == (0, 1)
+    # With an unreadable charge in the pass, absence cannot be concluded.
+    stored = await run_blocking(env.archive.get_charge, 1)
+    assert stored is not None and stored.missing_since is None
+    current, previous = await _month_issues(env)
+    assert ISSUE_UNREADABLE_ITEMS in current
+    assert ISSUE_UNREADABLE_ITEMS not in previous
+    warnings = [r for r in caplog.records if "without a usable id" in r.getMessage()]
+    assert len(warnings) == 1 and warnings[0].levelno == logging.WARNING
+
+    # Monta fixes the id: the charge is stored and the flag disappears.
+    env.server.charges["bad"]["id"] = 990
+    env.clock.advance(minutes=15)
+    await env.engine.async_rolling_sync()
+    windows = await run_blocking(env.archive.windows)
+    assert windows["2026-11"].unreadable_items == 0
+    assert await run_blocking(env.archive.get_charge, 990) is not None
+    stored = await run_blocking(env.archive.get_charge, 1)
+    assert stored is not None and stored.missing_since is not None
+    current, _previous = await _month_issues(env)
+    assert ISSUE_UNREADABLE_ITEMS not in current
+
+
+async def test_unreadable_charge_without_creation_time_flags_both_months(env: Env) -> None:
+    _history(env.server, utc(2026, 10, 1), 2, 3)
+    bad = _unreadable(utc(2026, 11, 19, 7, 30), charge_id=None)
+    env.server.charges["bad"] = bad
+    original = env.server._charges
+
+    def without_created(params: dict[str, Any]):  # type: ignore[no-untyped-def]
+        response = original(params)
+        data = json.loads(response._text)
+        for item in data["data"]:
+            if item["id"] is None:
+                item["createdAt"] = None
+        response._text = json.dumps(data)
+        return response
+
+    env.server._charges = without_created  # type: ignore[method-assign]
+    await env.engine.async_rolling_sync()
+    windows = await run_blocking(env.archive.windows)
+    assert (windows["2026-10"].unreadable_items, windows["2026-11"].unreadable_items) == (1, 1)
+    current, previous = await _month_issues(env)
+    assert ISSUE_UNREADABLE_ITEMS in current and ISSUE_UNREADABLE_ITEMS in previous
+
+
+async def test_unreadable_charge_does_not_block_the_import_of_its_month(env: Env) -> None:
+    _history(env.server, utc(2026, 8, 1), 4, 3)  # August to November
+    env.server.charges["bad"] = _unreadable(utc(2026, 9, 10, 7, 30))
+    await env.drain()
+    await _run_for(env, minutes=30)
+    meta = await env.meta()
+    assert meta[META_IMPORT_STATE] == IMPORT_COMPLETE
+    assert "import_skipped_windows" not in meta
+    assert await env.count() == 12  # the other September charges are stored
+    windows = await run_blocking(env.archive.windows)
+    assert windows["2026-09"].unreadable_items == 1
+    assert windows["2026-09"].verified_closed
+    assert windows["2026-08"].unreadable_items == 0
+
+    def issues(month: str) -> list[str]:
+        return month_detail(
+            env.archive, month, tz=CPH, now=env.clock(), stale_after=timedelta(hours=6),
+            offset=0, limit=50,
+        )["month"]["issues"]
+
+    september, october, august = await asyncio.gather(
+        run_blocking(lambda: issues("2026-09")),
+        run_blocking(lambda: issues("2026-10")),
+        run_blocking(lambda: issues("2026-08")),
+    )
+    assert ISSUE_UNREADABLE_ITEMS in september
+    assert ISSUE_UNREADABLE_ITEMS in october  # it may have stopped in October
+    assert ISSUE_UNREADABLE_ITEMS not in august
+
+
+async def test_full_check_with_an_unreadable_charge_marks_nothing_missing(env: Env) -> None:
+    _history(env.server, utc(2026, 8, 1), 4, 3)  # ids 1-3 are created in August
+    await env.drain()
+    env.server.charges["bad"] = _unreadable(utc(2026, 8, 10, 7, 30))
+    del env.server.charges[2]
+    assert await env.engine.async_request_full_check()
+    await env.drain()
+    windows = await run_blocking(env.archive.windows)
+    assert windows["2026-08"].unreadable_items == 1
+    stored = await run_blocking(env.archive.get_charge, 2)
+    # Charge 2 may be the unreadable one: it is not marked as missing.
+    assert stored is not None and stored.missing_since is None
+    # Without the unreadable charge, the next full check concludes absence.
+    del env.server.charges["bad"]
+    env.clock.advance(days=31)
+    assert await env.engine.async_request_full_check()
+    await env.drain()
+    windows = await run_blocking(env.archive.windows)
+    assert windows["2026-08"].unreadable_items == 0
+    stored = await run_blocking(env.archive.get_charge, 2)
+    assert stored is not None and stored.missing_since is not None

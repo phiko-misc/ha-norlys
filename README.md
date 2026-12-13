@@ -210,8 +210,8 @@ eller 50 ladninger.
   forsøg), måneder, som importen sprang over, og antallet af ladninger, der ikke hører til nogen
   måned.
 - **Måned:** månedsvælger, forrige/næste, beregningen for måneden og ladningerne (50 pr. side).
-  Månedslisten begynder ved den ældste ladning. Tidsstempler uden for årene 2000–2099 regnes
-  som ukendte (se [Beregningsmodel og forbehold](#beregningsmodel-og-forbehold)).
+  Månedslisten begynder ved den ældste ladning. Tidsstempler før 2. januar 2000 eller fra
+  31. december 2099 (UTC) regnes som ukendte (se [Beregningsmodel og forbehold](#beregningsmodel-og-forbehold)).
   Hver ladning viser fordelingen (Pakke, Delt, Overforbrug, 0 kWh, Ubestemt).
 - **Pakkedækning pr. ladning:** *Automatisk*, *Omfattet* eller *Ikke omfattet*. Brug *Ikke
   omfattet* til ladninger, som abonnementet ikke dækker, fx på andre operatørers ladere. De
@@ -273,6 +273,12 @@ eller ændringsmarkører.
   er læst, forsvinder den fra listen.
 - **Dubletter og rettelser:** Ladninger identificeres ved `id`; den nyeste `updatedAt` vinder,
   og tidligere versioner gemmes som revisioner.
+- **Ladninger uden brugbart id:** Leverer Monta en ladning, hvis `id` ikke er et almindeligt
+  heltal, kan den ikke gemmes. Den tælles stadig med i sidekontrollen, så månedens øvrige
+  ladninger gemmes som normalt. Antallet gemmes pr. oprettelsesmåned; den måned og måneden
+  efter får bemærkningen *ladning uden brugbart id* og er mindst *Foreløbig*, og i den
+  gennemgang markeres ingen ladninger som manglende fra API'et. En advarsel i loggen nævner
+  måneden. Når Monta igen leverer ladningen korrekt, gemmes den, og bemærkningen forsvinder.
 - **Ikke-afsluttede ladninger:** Ladninger ældre end vinduet kontrolleres enkeltvis med
   `GET /charges/{id}` i begrænsede baggrundsjob. Fejler en kontrol, ventes der 30 min, 1 t,
   2 t … højst 24 t, og kontrolplanen for ladningen rykkes ikke frem. Et 403-svar for en enkelt
@@ -338,8 +344,9 @@ offentliggjort): 29 ladninger, heraf 23 med energi og 6 med 0 kWh, i alt 482,72 
   Datakvalitetsproblemer (ukendt energi, manglende eller negativ pris, anden valuta, manglende
   stoptid) gør altid måneden mindst *Foreløbig*; en negativ pris bruges aldrig som et beløb.
   En ladning uden kendt status regnes som ikke afsluttet. En pris på præcis 0 kræver ingen
-  valuta. Tidsstempler uden for årene 2000–2099 (fx `1970-01-01` eller `9999-12-31`) regnes
-  som ukendte. En afsluttet ladning med ukendt stoptid henføres efter starttid (eller
+  valuta. Tidsstempler før 2. januar 2000 eller fra 31. december 2099 (UTC), fx `1970-01-01`
+  eller `9999-12-31`, regnes som ukendte; grænserne sikrer, at ethvert kendt tidspunkt hører til
+  en måned, der kan vises, i enhver tidszone. En afsluttet ladning med ukendt stoptid henføres efter starttid (eller
   oprettelsestid) og gør måneden mindst *Foreløbig* (manglende stoptid). Ladninger, der ikke
   kan henføres til nogen måned, der kan vises – uden noget brugbart tidspunkt eller med en
   stoptid efter indeværende måned – tælles i oversigtens advarsel og i attributten
@@ -365,13 +372,14 @@ ikke af en ældre version; integrationen fejler i så fald synligt i stedet for 
 - **Backup:** Arkivet ligger i konfigurationsmappen og kommer derfor med i Home Assistants
   almindelige backups. Mens en backup tages, holder integrationen skrivninger tilbage, så
   filen er konsistent. En integration, der startes under en backup, venter, til den er færdig;
-  det gælder også, når backuppen begynder midt i opstarten. Meldes afslutningen af backuppen
-  aldrig, genoptages skrivninger og opstart efter 30 minutter. Varer en backup længere, ventes
-  der, så længe Home Assistants backup-manager melder, at backuppen stadig oprettes; så spørges
-  der hvert minut, og en advarsel i loggen fortæller, at skrivninger venter. Efter 6 timer
-  genoptages skrivninger og opstart under alle omstændigheder (med en advarsel), fx hvis en
-  Supervisor-backup aldrig melder sin afslutning. Unload venter ikke på backuppen; en
-  tilbageholdt skrivning annulleres helt, aldrig halvt.
+  det gælder også, når backuppen begynder midt i opstarten. Meldes afslutningen ikke, genoptages
+  skrivninger og opstart efter 30 minutter, medmindre Home Assistants backup-manager stadig
+  melder, at en backup oprettes. Så spørges der hvert minut, en advarsel i loggen fortæller, at
+  skrivninger venter, og efter højst 6 timer genoptages de under alle omstændigheder (med en
+  advarsel), fx hvis et Supervisor-job, som Home Assistant har startet, aldrig afsluttes.
+  Backups, der startes direkte i Supervisor (fx fra kommandolinjen eller et backup-tilføjelses-
+  program), meldes ikke af backup-manageren; for dem gælder grænsen på 30 minutter. Unload
+  venter ikke på backuppen; en tilbageholdt skrivning annulleres helt, aldrig halvt.
 - **Låst arkiv:** Er arkivfilen låst, disken fuld, eller sker der en I/O-fejl ved åbning, prøver
   Home Assistant opsætningen igen automatisk. En ulæselig fil giver en synlig fejl.
 - **Gendannelse:** Gendan en Home Assistant-backup som normalt. Alternativt: stop Home
@@ -460,7 +468,8 @@ endpoints. De dækker blandt andet:
 - at arkiv-I/O aldrig kører i event-loopet, og at unload ikke efterlader job
 - backup under opstart og drift (også en backup, der aldrig slutter), låst arkiv, pause efter
   429 på tværs af genindlæsning, at Home Assistants opstart ikke venter på synkroniseringen
-- usandsynlige tidsstempler, ladninger uden måned og misdannede id'er
+- usandsynlige tidsstempler, ladninger uden måned og ladninger uden brugbart id (løbende
+  synkronisering og import), migrering af arkivskemaet og en ny backup midt i en udløbende pause
 - administratorkrav for tjeneste og knap, CSV-formelneutralisering og månedsgrænser
 
 GitHub Actions kører HACS-validering, hassfest og pytest

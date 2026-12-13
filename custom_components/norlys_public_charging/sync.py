@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 import logging
@@ -61,7 +61,7 @@ from .const import (
     OPEN_SESSION_CHECK_SCHEDULE,
     OPEN_SESSION_MAX_INTERVAL,
 )
-from .models import InvalidChargeError, parse_charge
+from .models import InvalidChargeError, parse_charge, parse_datetime
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -131,6 +131,25 @@ class PaginationError(MontaError):
 def _seconds(value: datetime) -> datetime:
     """Truncate to whole seconds (the documented filter precision)."""
     return value.replace(microsecond=0)
+
+
+def _unreadable_per_month(
+    created: Sequence[datetime | None], months: Sequence[str], tz: ZoneInfo
+) -> dict[str, int]:
+    """Count unreadable charges per createdAt month.
+
+    A charge whose createdAt is unknown (or outside ``months``) is counted in
+    every month: it could belong to any of them.
+    """
+    counts = dict.fromkeys(months, 0)
+    for value in created:
+        month = month_of(value, tz) if value is not None else None
+        if month in counts:
+            counts[month] += 1
+        else:
+            for key in counts:
+                counts[key] += 1
+    return counts
 
 
 def check_page(
@@ -234,17 +253,39 @@ class SyncEngine:
         self._open_check_errors: dict[int, int] = {}
         self._last_cleanup: datetime | None = None
         self._unexpected_errors = 0
+        # Unreadable charges last reported per window (to log changes once).
+        self._unreadable_logged: dict[str, int] = {}
 
     # -- helpers -----------------------------------------------------------------
 
-    def _window_spec(self, month: str, *, upto: datetime | None = None) -> WindowSpec:
+    def _window_spec(
+        self, month: str, *, upto: datetime | None = None, unreadable_items: int = 0
+    ) -> WindowSpec:
         start, end = month_bounds_utc(month, self.tz)
         return WindowSpec(
             window_key=month,
             from_utc=start,
             to_utc=end,
             fully_covered=upto is None or upto >= end,
+            unreadable_items=unreadable_items,
         )
+
+    def _log_unreadable(self, counts: Mapping[str, int]) -> None:
+        """Warn when the number of charges without a usable id changes."""
+        for month, count in sorted(counts.items()):
+            if self._unreadable_logged.get(month, 0) == count:
+                continue
+            self._unreadable_logged[month] = count
+            if count:
+                _LOGGER.warning(
+                    "Monta returned %d charge(s) created in %s without a usable id; they "
+                    "cannot be stored, and the months they can belong to are marked as "
+                    "provisional",
+                    count,
+                    month,
+                )
+            else:
+                _LOGGER.info("All charges created in %s have a usable id again", month)
 
     def _record_error(self, code: str, now: datetime) -> None:
         self.status.last_error = code
@@ -265,11 +306,17 @@ class SyncEngine:
 
     async def _fetch_all_pages(
         self, from_utc: datetime, to_utc: datetime
-    ) -> tuple[list[Mapping[str, Any]], PageMeta]:
-        """Fetch a complete, consistent window in one go (rolling sync)."""
+    ) -> tuple[list[Mapping[str, Any]], PageMeta, list[datetime | None]]:
+        """Fetch a complete, consistent window in one go (rolling sync).
+
+        Also returns the createdAt (None if unknown) of each charge that had
+        no usable id: such charges cannot be stored, but they count toward
+        the page and total checks.
+        """
         last_problem = "unknown"
         for _attempt in range(MAX_ROLLING_ATTEMPTS):
             items: list[Mapping[str, Any]] = []
+            unreadable: list[datetime | None] = []
             seen: set[int] = set()
             expected: tuple[int, int] | None = None
             first_meta: PageMeta | None = None
@@ -292,8 +339,12 @@ class SyncEngine:
                     try:
                         charge_id = parse_charge(payload).charge_id
                     except InvalidChargeError:
-                        problem = "invalid_item"
-                        break
+                        unreadable.append(
+                            parse_datetime(payload.get("createdAt"))
+                            if isinstance(payload, Mapping)
+                            else None
+                        )
+                        continue
                     if charge_id in seen:
                         problem = "duplicate_id"
                         break
@@ -305,10 +356,10 @@ class SyncEngine:
                 if page >= max(result.meta.total_page_count, 1):
                     break
             if problem is None and first_meta is not None:
-                if len(items) != first_meta.total_item_count:
+                if len(items) + len(unreadable) != first_meta.total_item_count:
                     problem = "count_mismatch"
                 else:
-                    return items, first_meta
+                    return items, first_meta, unreadable
             last_problem = problem or "unknown"
             _LOGGER.debug("Inconsistent pages (%s); restarting rolling window", last_problem)
         raise PaginationError(last_problem)
@@ -328,7 +379,7 @@ class SyncEngine:
             previous = add_months(current, -1)
             from_utc = month_bounds_utc(previous, self.tz)[0]
             try:
-                items, _meta = await self._fetch_all_pages(from_utc, now)
+                items, _meta, unreadable = await self._fetch_all_pages(from_utc, now)
             except MontaRateLimitError as err:
                 self.status.rate_limited_until = now + timedelta(seconds=err.retry_after)
                 self._record_error(ERROR_RATE_LIMITED, now)
@@ -346,19 +397,25 @@ class SyncEngine:
             except MontaError:
                 self._record_error(ERROR_API, now)
                 raise
+            counts = _unreadable_per_month(unreadable, (previous, current), self.tz)
             stats: CommitStats = await self._run(
                 lambda: self.archive.commit_fetched(
                     items,
                     now,
                     now,
-                    verified_range=(from_utc, now),
+                    # With unreadable charges, absence cannot be concluded.
+                    verified_range=None if unreadable else (from_utc, now),
                     windows=[
-                        self._window_spec(previous),
-                        self._window_spec(current, upto=now),
+                        self._window_spec(previous, unreadable_items=counts[previous]),
+                        self._window_spec(
+                            current, upto=now, unreadable_items=counts[current]
+                        ),
                     ],
                     meta={META_LAST_SUCCESS: now.isoformat()},
                 )
             )
+            stats.invalid += len(unreadable)
+            self._log_unreadable(counts)
             self.status.last_success = now
             self.status.last_error = None
             self.status.rate_limited_until = None
@@ -875,6 +932,7 @@ class SyncEngine:
                 job.job_id, now, windows=[spec], mark_missing=True
             )
         )
+        self._log_unreadable({job.window_key: stats.invalid})
         if job.kind == KIND_IMPORT:
             await self._advance_import(job, stats, now)
         self._notify(stats)

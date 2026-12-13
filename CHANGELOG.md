@@ -27,7 +27,8 @@ Første version.
 - En backup, der begynder midt i opstarten, kan ikke længere få arkivet åbnet eller skrevet;
   opstarten prøves igen bagefter. Lange backups respekteres, så længe Home Assistants
   backup-manager melder dem i gang (med en advarsel i loggen); ellers genoptages arbejdet efter
-  30 minutter, og under alle omstændigheder efter 6 timer.
+  30 minutter, og under alle omstændigheder efter 6 timer. En ny backup, der begynder i samme
+  øjeblik, som en gammel pause udløber, ophæves ikke af den gamle.
 - Uventede fejl stopper ikke længere baggrundsjobbene; de logges og prøves igen med stigende
   ventetid.
 - Låst arkiv, fuld disk og I/O-fejl ved åbning giver automatisk genforsøg i stedet for fejl.
@@ -36,12 +37,16 @@ Første version.
 - En fuld kontrol med ulæselige måneder registreres ikke som gennemført; dens job slettes ikke,
   mens den kører.
 - Knappen og tjenesten til fuld kontrol er kun for administratorer og automatiseringer.
-- Månedsinput accepterer årene 2000–2099 med almindelige cifre. Tidsstempler uden for
-  2000–2099 (fx `1970-01-01`) regnes som ukendte, så ladningen henføres efter starttid og
+- Månedsinput accepterer årene 2000–2099 med almindelige cifre. Tidsstempler før 2. januar
+  2000 eller fra 31. december 2099 (UTC), fx `1970-01-01`, regnes som ukendte, så ladningen
+  henføres efter starttid og
   markeres i stedet for at forsvinde. Ladninger, der ikke kan placeres i nogen måned, tælles og
   vises som advarsel.
-- Id'er med andre tegn end almindelige cifre eller uden for 64-bit-området regnes som ugyldige
-  i stedet for at stoppe synkroniseringen.
+- En ladning, hvis id ikke er et almindeligt heltal (andre tegn end cifrene 0–9 eller uden for
+  64-bit-området), stopper ikke længere synkroniseringen og blokerer ikke månedens øvrige
+  ladninger. Den tælles med i sidekontrollen, gør de berørte måneder *Foreløbige* med en
+  bemærkning, logges som advarsel og forhindrer, at ladninger markeres som manglende i den
+  gennemgang. Arkivet får skemaversion 2 til optællingen (automatisk migrering med kopi).
 - Datakvalitetsproblemer gør en måned mindst *Foreløbig*; ukendt status regnes som ikke afsluttet.
 - CSV-felter neutraliseres også mod formler inde i feltet.
 - Opstarten venter højst 20 sekunder på Monta; en afbrudt synkronisering fortsætter straks

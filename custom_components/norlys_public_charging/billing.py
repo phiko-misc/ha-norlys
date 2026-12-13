@@ -66,6 +66,8 @@ ISSUE_NEGATIVE_VALUE: Final = "negative_value"
 ISSUE_SYNC_INCOMPLETE: Final = "sync_incomplete"
 ISSUE_OPEN_SESSIONS: Final = "open_sessions_pending"
 ISSUE_MISSING_FROM_API: Final = "missing_from_api"
+# Monta returned a charge without a usable id: it cannot be stored or counted.
+ISSUE_UNREADABLE_ITEMS: Final = "unreadable_items"
 
 STATUS_OK: Final = "ok"
 STATUS_PROVISIONAL: Final = "provisional"
@@ -327,6 +329,7 @@ _PROVISIONAL_ISSUES: Final = frozenset(
         ISSUE_SESSION_NOT_FINAL,
         ISSUE_PRICE_WITHOUT_ENERGY,
         ISSUE_SYNC_INCOMPLETE,
+        ISSUE_UNREADABLE_ITEMS,
         ISSUE_OPEN_SESSIONS,
         ISSUE_MISSING_FROM_API,
         ISSUE_NEGATIVE_VALUE,

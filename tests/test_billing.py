@@ -26,6 +26,7 @@ from custom_components.norlys_public_charging.billing import (
     ISSUE_SURCHARGE_BUDGET,
     ISSUE_SURCHARGE_MISSING,
     ISSUE_UNKNOWN_ENERGY,
+    ISSUE_UNREADABLE_ITEMS,
     STATUS_NOT_CONFIGURED,
     STATUS_OK,
     STATUS_PROVISIONAL,
@@ -489,6 +490,17 @@ def test_data_quality_issues_make_a_known_total_provisional(
 ) -> None:
     result = calculate_month("2026-05", sessions, terms=[plan()], surcharges=surcharge("2026-05", "0"))
     assert issue in result.issues
+    assert result.total_estimate_dkk is not None
+    assert result.status == STATUS_PROVISIONAL
+
+
+def test_unreadable_charges_make_a_known_total_provisional() -> None:
+    sessions = [_session(1, utc(2026, 5, 2, 10), "10", "30.00")]
+    result = calculate_month(
+        "2026-05", sessions, terms=[plan()], surcharges=surcharge("2026-05", "0"),
+        extra_issues=[ISSUE_UNREADABLE_ITEMS],
+    )
+    assert ISSUE_UNREADABLE_ITEMS in result.issues
     assert result.total_estimate_dkk is not None
     assert result.status == STATUS_PROVISIONAL
 

@@ -121,6 +121,8 @@ const STRINGS = {
       sync_incomplete: "Måneden er ikke fuldt synkroniseret endnu.",
       open_sessions_pending: "Ældre, uafsluttede ladninger tjekkes stadig.",
       missing_from_api: "Mindst én ladning returneres ikke længere af API'et (bevaret lokalt).",
+      unreadable_items:
+        "Monta har leveret mindst én ladning uden brugbart id i måneden eller måneden før; den kan ikke gemmes og indgår ikke i tallene.",
     },
     errors: {
       timeout: "tidsudløb",
@@ -242,6 +244,8 @@ const STRINGS = {
       sync_incomplete: "The month is not fully synchronised yet.",
       open_sessions_pending: "Older unfinished sessions are still being checked.",
       missing_from_api: "At least one session is no longer returned by the API (kept locally).",
+      unreadable_items:
+        "Monta returned at least one charge without a usable id in this or the previous month; it cannot be stored and is not included in the figures.",
     },
     errors: {
       timeout: "timeout",

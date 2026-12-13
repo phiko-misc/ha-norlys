@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 import functools
@@ -53,13 +53,14 @@ from .models import (
 
 _LOGGER = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 FREEZE_MAX_SECONDS = 30 * 60
 # After FREEZE_MAX_SECONDS, writes stay paused only while Home Assistant's backup
 # manager reports a backup; it is asked again this often.
 FREEZE_POLL_SECONDS = 60
 # Writes resume after this long even if the backup manager still reports a
-# backup (e.g. a Supervisor backup whose end never arrives).
+# backup (e.g. a backup created by Home Assistant's backup manager whose
+# Supervisor job never ends).
 FREEZE_ABSOLUTE_MAX_SECONDS = 6 * 60 * 60
 # Charges this close to a window edge are not flagged as missing: the
 # neighbouring window covers them and API timestamp precision is seconds.
@@ -282,6 +283,12 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
             new_value TEXT
         )""",
     ),
+    # Charges without a usable id: counted per job and per createdAt window so
+    # the pagination checks still add up and the months can be flagged.
+    2: (
+        "ALTER TABLE windows ADD COLUMN unreadable_items INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE jobs ADD COLUMN unreadable_items INTEGER NOT NULL DEFAULT 0",
+    ),
 }
 
 
@@ -333,6 +340,8 @@ class WindowSpec:
     from_utc: datetime
     to_utc: datetime
     fully_covered: bool
+    # Charges in the window that Monta returned without a usable id.
+    unreadable_items: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -345,6 +354,7 @@ class WindowRow:
     verified_at: datetime | None
     verified_closed: bool
     item_count: int | None
+    unreadable_items: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -369,6 +379,7 @@ class JobRow:
     not_before: datetime | None
     created_at: datetime
     updated_at: datetime
+    unreadable_items: int = 0
 
 
 PAGE_OK = "ok"
@@ -467,6 +478,7 @@ def _row_to_job(row: sqlite3.Row) -> JobRow:
         not_before=parse_datetime(row["not_before"]),
         created_at=parse_datetime(row["created_at"]) or datetime.now(UTC),
         updated_at=parse_datetime(row["updated_at"]) or datetime.now(UTC),
+        unreadable_items=row["unreadable_items"],
     )
 
 
@@ -498,6 +510,8 @@ class Archive:
         self._still_frozen: Callable[[], bool] | None = None
         self._frozen_since = time.monotonic()
         self._freeze_warned = False
+        self._freeze_lock = threading.Lock()
+        self._freeze_generation = 0
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -609,17 +623,20 @@ class Archive:
         case.
         """
         _assert_not_in_event_loop()
-        self._still_frozen = still_frozen
-        self._frozen_since = time.monotonic()
-        self._freeze_warned = False
-        self._writes_allowed.clear()
+        with self._freeze_lock:
+            self._still_frozen = still_frozen
+            self._frozen_since = time.monotonic()
+            self._freeze_warned = False
+            self._freeze_generation += 1
+            self._writes_allowed.clear()
         with self._lock:
             pass
 
     def thaw_writes(self) -> None:
         """Allow writes again."""
-        self._still_frozen = None
-        self._writes_allowed.set()
+        with self._freeze_lock:  # held only briefly, never around I/O
+            self._still_frozen = None
+            self._writes_allowed.set()
 
     def _keep_frozen_until(self) -> float | None:
         """Called by a writer whose wait ran out. Blocking (writer thread).
@@ -628,13 +645,17 @@ class Archive:
         writes are allowed (they are resumed here if the freeze has lasted
         too long).
         """
+        with self._freeze_lock:
+            if self._writes_allowed.is_set():
+                return None
+            since = self._frozen_since
+            generation = self._freeze_generation
         now = time.monotonic()
-        frozen_for = now - self._frozen_since
-        if self._writes_allowed.is_set():
-            return None
+        frozen_for = now - since
         if frozen_for < FREEZE_MAX_SECONDS:
             # The writer read the start of an earlier freeze.
-            return self._frozen_since + FREEZE_MAX_SECONDS
+            return since + FREEZE_MAX_SECONDS
+        # Asked without the freeze lock: the check reads the backup manager.
         if frozen_for < FREEZE_ABSOLUTE_MAX_SECONDS and self._backup_still_running():
             if not self._freeze_warned:
                 self._freeze_warned = True
@@ -644,9 +665,14 @@ class Archive:
                     frozen_for // 60,
                     FREEZE_ABSOLUTE_MAX_SECONDS // 3600,
                 )
-            return min(
-                now + FREEZE_POLL_SECONDS, self._frozen_since + FREEZE_ABSOLUTE_MAX_SECONDS
-            )
+            return min(now + FREEZE_POLL_SECONDS, since + FREEZE_ABSOLUTE_MAX_SECONDS)
+        with self._freeze_lock:
+            if self._freeze_generation != generation:
+                # A new backup froze writes meanwhile: wait for that one.
+                return self._frozen_since + FREEZE_MAX_SECONDS
+            if self._writes_allowed.is_set():
+                return None
+            self._writes_allowed.set()
         if frozen_for >= FREEZE_ABSOLUTE_MAX_SECONDS:
             _LOGGER.warning(
                 "Archive writes were paused for %d hours for a backup that has not ended; "
@@ -655,7 +681,6 @@ class Archive:
             )
         else:
             _LOGGER.warning("Archive writes were frozen for too long; resuming")
-        self._writes_allowed.set()
         return None
 
     def _backup_still_running(self) -> bool:
@@ -894,13 +919,16 @@ class Archive:
                 (window.from_utc.timestamp(), window.to_utc.timestamp()),
             ).fetchone()[0]
             closed = 1 if window.fully_covered and now >= window.to_utc else 0
+            # The latest pass decides: once Monta returns the charge with a
+            # usable id, the window no longer counts it.
             conn.execute(
                 "INSERT INTO windows (window_key, from_utc, to_utc, verified_at, "
-                "verified_closed, item_count) VALUES (?,?,?,?,?,?) "
+                "verified_closed, item_count, unreadable_items) VALUES (?,?,?,?,?,?,?) "
                 "ON CONFLICT(window_key) DO UPDATE SET from_utc = excluded.from_utc, "
                 "to_utc = excluded.to_utc, verified_at = excluded.verified_at, "
                 "verified_closed = MAX(windows.verified_closed, excluded.verified_closed), "
-                "item_count = excluded.item_count",
+                "item_count = excluded.item_count, "
+                "unreadable_items = excluded.unreadable_items",
                 (
                     window.window_key,
                     _iso(window.from_utc),
@@ -908,6 +936,7 @@ class Archive:
                     _iso(now),
                     closed,
                     count,
+                    window.unreadable_items,
                 ),
             )
         return stats
@@ -1235,6 +1264,7 @@ class Archive:
                 verified_at=parse_datetime(row["verified_at"]),
                 verified_closed=bool(row["verified_closed"]),
                 item_count=row["item_count"],
+                unreadable_items=row["unreadable_items"],
             )
             for row in self._conn.execute("SELECT * FROM windows")
         }
@@ -1405,8 +1435,15 @@ class Archive:
             ):
                 return PageOutcome(PAGE_INCONSISTENT, detail="meta_changed")
             fetched_iso = _iso(fetched_at)
+            unreadable = 0
             for payload in payloads:
-                record = parse_charge(payload)
+                try:
+                    record = parse_charge(payload)
+                except InvalidChargeError:
+                    # No usable id: it cannot be stored, but it still counts
+                    # toward the page and total checks.
+                    unreadable += 1
+                    continue
                 try:
                     conn.execute(
                         "INSERT INTO job_items (job_id, charge_id, page, raw_json, fetched_at) "
@@ -1417,12 +1454,14 @@ class Archive:
                     raise _DuplicateItem(record.charge_id) from None
             next_page = page + 1
             conn.execute(
-                "UPDATE jobs SET next_page = ?, status = ?, updated_at = ?, last_error = NULL "
-                "WHERE job_id = ?",
-                (next_page, JOB_RUNNING, _iso(now), job_id),
+                "UPDATE jobs SET next_page = ?, status = ?, updated_at = ?, last_error = NULL, "
+                "unreadable_items = unreadable_items + ? WHERE job_id = ?",
+                (next_page, JOB_RUNNING, _iso(now), unreadable, job_id),
             )
             staged = conn.execute(
-                "SELECT COUNT(*) FROM job_items WHERE job_id = ?", (job_id,)
+                "SELECT (SELECT COUNT(*) FROM job_items WHERE job_id = ?) + unreadable_items "
+                "FROM jobs WHERE job_id = ?",
+                (job_id, job_id),
             ).fetchone()[0]
         return PageOutcome(PAGE_OK, done=next_page >= total_pages, staged_total=staged)
 
@@ -1432,8 +1471,6 @@ class Archive:
             return self.stage_page(job_id, page, **kwargs)
         except _DuplicateItem:
             return PageOutcome(PAGE_DUPLICATE, detail="duplicate_id")
-        except InvalidChargeError:
-            return PageOutcome(PAGE_INCONSISTENT, detail="invalid_item")
 
     @_writer
     def restart_job(
@@ -1451,7 +1488,8 @@ class Archive:
             conn.execute(
                 "UPDATE jobs SET status = ?, next_page = 0, expected_total = NULL, "
                 "expected_pages = NULL, per_page = NULL, attempts = ?, last_error = ?, "
-                "not_before = ?, updated_at = ?, started_at = NULL WHERE job_id = ?",
+                "not_before = ?, updated_at = ?, started_at = NULL, unreadable_items = 0 "
+                "WHERE job_id = ?",
                 (status, attempts, reason, _iso(not_before), _iso(now), job_id),
             )
             return status == JOB_PENDING
@@ -1505,12 +1543,22 @@ class Archive:
                     (job_id,),
                 )
             ]
+            # With unreadable items, absence cannot be concluded: a stored
+            # charge may be among them.
             verified = (
                 (job.from_utc, job.to_utc)
-                if mark_missing and job.from_utc is not None and job.to_utc is not None
+                if mark_missing
+                and not job.unreadable_items
+                and job.from_utc is not None
+                and job.to_utc is not None
                 else None
             )
+            windows = [
+                replace(window, unreadable_items=job.unreadable_items)
+                for window in windows
+            ]
             stats = self._commit_items(conn, items, now, verified_range=verified, windows=windows)
+            stats.invalid += job.unreadable_items
             conn.execute("DELETE FROM job_items WHERE job_id = ?", (job_id,))
             conn.execute(
                 "UPDATE jobs SET status = ?, updated_at = ?, last_error = NULL WHERE job_id = ?",

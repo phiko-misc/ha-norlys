@@ -13,6 +13,8 @@ import time
 import pytest
 
 from custom_components.norlys_public_charging.archive import (
+    KIND_IMPORT,
+    PAGE_OK,
     SCHEMA_VERSION,
     Archive,
     ArchiveAccountMismatchError,
@@ -255,6 +257,53 @@ def test_migration_from_older_schema_keeps_backup(tmp_path: Path, monkeypatch: p
         assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION + 1
 
 
+def test_migration_to_schema_2_keeps_windows_and_jobs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from custom_components.norlys_public_charging import archive as archive_module
+
+    path = tmp_path / "v1.sqlite3"
+    with monkeypatch.context() as patched:
+        patched.setattr(archive_module, "SCHEMA_VERSION", 1)
+        arc = Archive(path, "acct1")
+        arc.open()
+        assert arc._conn is not None
+        arc._conn.execute(
+            "INSERT INTO windows (window_key, from_utc, to_utc, verified_at, verified_closed, "
+            "item_count) VALUES ('2026-10', '2026-09-30T22:00:00+00:00', "
+            "'2026-10-31T23:00:00+00:00', '2026-11-02T00:00:00+00:00', 1, 3)"
+        )
+        arc.close()
+    upgraded = Archive(path, "acct1")
+    upgraded.open()
+    assert upgraded.schema_version() == SCHEMA_VERSION == 2
+    window = upgraded.windows()["2026-10"]
+    assert window.verified_closed and window.item_count == 3 and window.unreadable_items == 0
+    job_id = upgraded.create_job(KIND_IMPORT, NOW, window_key="2026-09")
+    job = upgraded.get_job(job_id)
+    assert job is not None and job.unreadable_items == 0
+    upgraded.close()
+    assert (tmp_path / "v1.sqlite3.schema1.bak").exists()
+
+
+def test_unreadable_items_count_toward_the_page_and_reset_on_restart(archive: Archive) -> None:
+    start, end = utc(2026, 8, 31, 22), utc(2026, 9, 30, 22)
+    job_id = archive.create_job(KIND_IMPORT, NOW, window_key="2026-09", from_utc=start, to_utc=end)
+    bad = _charge(2, created_at=utc(2026, 9, 10, 8))
+    bad["id"] = "①"
+    outcome = archive.stage_page_checked(
+        job_id, 0, total_items=2, total_pages=1, per_page=100,
+        payloads=[_charge(1, created_at=utc(2026, 9, 10, 7)), bad], fetched_at=NOW, now=NOW,
+    )
+    assert outcome.status == PAGE_OK and outcome.done and outcome.staged_total == 2
+    job = archive.get_job(job_id)
+    assert job is not None and job.unreadable_items == 1
+    # A restart discards the staged pages, the count included.
+    assert archive.restart_job(job_id, "test", NOW, max_attempts=5)
+    job = archive.get_job(job_id)
+    assert job is not None and job.unreadable_items == 0
+
+
 def test_closed_archive_raises(tmp_path: Path) -> None:
     arc = Archive(tmp_path / "a.sqlite3", "acct1")
     arc.open()
@@ -374,6 +423,47 @@ def test_a_writer_does_not_resume_a_new_freeze_early(
     assert not archive._writes_allowed.is_set()
     archive.thaw_writes()
     assert archive._keep_frozen_until() is None
+
+
+def test_a_new_backup_during_the_resume_check_keeps_writes_paused(
+    archive: Archive, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import threading
+
+    from custom_components.norlys_public_charging import archive as archive_module
+
+    monkeypatch.setattr(archive_module, "FREEZE_MAX_SECONDS", 0.05)
+    monkeypatch.setattr(archive_module, "FREEZE_POLL_SECONDS", 0.05)
+    second_backup = threading.Event()
+
+    def first_backup_still_running() -> bool:
+        # The first backup's end was never reported and the backup manager is
+        # idle, so writes are about to resume. Exactly now a new backup starts.
+        if not second_backup.is_set():
+            second_backup.set()
+            thread = threading.Thread(target=archive.freeze_writes, args=(lambda: True,))
+            thread.start()
+            thread.join()
+        return False
+
+    archive.freeze_writes(still_frozen=first_backup_still_running)
+    done = threading.Event()
+
+    def writer() -> None:
+        archive.commit_fetched([_charge(1)], NOW, NOW)
+        done.set()
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+    assert second_backup.wait(5)
+    # The new backup's freeze holds: the writer does not resume it.
+    assert not done.wait(0.5)
+    assert not archive._writes_allowed.is_set()
+    assert "resuming" not in caplog.text
+    archive.thaw_writes()  # the new backup ends normally
+    assert done.wait(5)
+    thread.join()
+    assert archive.get_charge(1) is not None
 
 
 def test_hourly_totals_skip_unknown_energy(archive: Archive) -> None:

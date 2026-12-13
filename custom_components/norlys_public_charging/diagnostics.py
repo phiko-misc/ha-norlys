@@ -27,6 +27,9 @@ def _archive_info(archive: Archive) -> dict[str, Any]:
         "counts": archive.counts(),
         "windows_total": len(windows),
         "windows_verified_closed": sum(1 for row in windows.values() if row.verified_closed),
+        "windows_with_unreadable_items": sum(
+            1 for row in windows.values() if row.unreadable_items
+        ),
         "jobs": job_counts,
         "terms_periods": len(archive.list_terms()),
         "surcharge_months": len(archive.list_surcharges()),
