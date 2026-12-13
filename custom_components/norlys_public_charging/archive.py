@@ -47,15 +47,17 @@ from .models import (
     dump_json,
     format_datetime,
     load_json,
+    merge_unreadable_from,
     merge_unreadable_until,
     parse_charge,
     parse_datetime,
+    unreadable_from,
     unreadable_until,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 FREEZE_MAX_SECONDS = 30 * 60
 # After FREEZE_MAX_SECONDS, writes stay paused only while Home Assistant's backup
 # manager reports a backup; it is asked again this often.
@@ -162,7 +164,7 @@ def _writer[**P, R](func: Callable[P, R]) -> Callable[P, R]:
 # Schema
 # ---------------------------------------------------------------------------
 
-MIGRATIONS: dict[int, tuple[str, ...]] = {
+MIGRATIONS: dict[int, tuple[str | Callable[[sqlite3.Connection], None], ...]] = {
     1: (
         """CREATE TABLE meta (
             key TEXT PRIMARY KEY,
@@ -289,11 +291,21 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
     # the pagination checks still add up and the months can be flagged.
     2: (
         "ALTER TABLE windows ADD COLUMN unreadable_items INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE windows ADD COLUMN unreadable_until TEXT",
         "ALTER TABLE jobs ADD COLUMN unreadable_items INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE jobs ADD COLUMN unreadable_until TEXT",
     ),
+    # The earliest and latest time those charges can be billed at. Development
+    # builds of schema 2 may already have unreadable_until: add what is missing.
+    3: (lambda conn: _add_missing_columns(conn, ("unreadable_until", "unreadable_from")),),
 }
+
+
+def _add_missing_columns(conn: sqlite3.Connection, columns: Sequence[str]) -> None:
+    """Add nullable TEXT columns to windows and jobs unless already present."""
+    for table in ("windows", "jobs"):
+        present = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for column in columns:
+            if column not in present:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
 
 
 # ---------------------------------------------------------------------------
@@ -347,9 +359,11 @@ class WindowSpec:
     to_utc: datetime
     fully_covered: bool
     # Charges in the window that Monta returned without a usable id, and the
-    # latest time they can be billed at (see models.unreadable_until).
+    # latest and earliest time they can be billed at (see
+    # models.unreadable_until and models.unreadable_from).
     unreadable_items: int = 0
     unreadable_until: str | None = None
+    unreadable_from: str | None = None
     # How far the pass reached (None: the whole window). A pass that neither
     # covers the whole window nor reaches the commit time cannot lower the
     # window's unreadable count.
@@ -368,6 +382,7 @@ class WindowRow:
     item_count: int | None
     unreadable_items: int = 0
     unreadable_until: str | None = None
+    unreadable_from: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -394,6 +409,7 @@ class JobRow:
     updated_at: datetime
     unreadable_items: int = 0
     unreadable_until: str | None = None
+    unreadable_from: str | None = None
 
 
 PAGE_OK = "ok"
@@ -494,6 +510,7 @@ def _row_to_job(row: sqlite3.Row) -> JobRow:
         updated_at=parse_datetime(row["updated_at"]) or datetime.now(UTC),
         unreadable_items=row["unreadable_items"],
         unreadable_until=row["unreadable_until"],
+        unreadable_from=row["unreadable_from"],
     )
 
 
@@ -586,7 +603,10 @@ class Archive:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 for statement in MIGRATIONS[version]:
-                    conn.execute(statement)
+                    if callable(statement):
+                        statement(conn)
+                    else:
+                        conn.execute(statement)
                 conn.execute(f"PRAGMA user_version = {int(version)}")
                 if version == 1:
                     now = _iso(datetime.now(UTC))
@@ -934,7 +954,8 @@ class Archive:
                 (window.from_utc.timestamp(), window.to_utc.timestamp()),
             ).fetchone()[0]
             closed = 1 if window.fully_covered and now >= window.to_utc else 0
-            unreadable, until = window.unreadable_items, window.unreadable_until
+            unreadable = window.unreadable_items
+            until, first = window.unreadable_until, window.unreadable_from
             if not window.fully_covered and (
                 window.covered_to is None or window.covered_to < now
             ):
@@ -942,25 +963,28 @@ class Archive:
                 # was then the current month) may have missed charges: it can
                 # add to the count but not clear it.
                 previous = conn.execute(
-                    "SELECT unreadable_items, unreadable_until FROM windows "
+                    "SELECT unreadable_items, unreadable_until, unreadable_from FROM windows "
                     "WHERE window_key = ?",
                     (window.window_key,),
                 ).fetchone()
                 if previous is not None and previous["unreadable_items"]:
                     unreadable = max(unreadable, previous["unreadable_items"])
                     until = merge_unreadable_until(until, previous["unreadable_until"])
+                    first = merge_unreadable_from(first, previous["unreadable_from"])
             # Otherwise the latest pass decides: once Monta returns the charge
             # with a usable id, the window no longer counts it.
             conn.execute(
                 "INSERT INTO windows (window_key, from_utc, to_utc, verified_at, "
-                "verified_closed, item_count, unreadable_items, unreadable_until) "
-                "VALUES (?,?,?,?,?,?,?,?) "
+                "verified_closed, item_count, unreadable_items, unreadable_until, "
+                "unreadable_from) "
+                "VALUES (?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(window_key) DO UPDATE SET from_utc = excluded.from_utc, "
                 "to_utc = excluded.to_utc, verified_at = excluded.verified_at, "
                 "verified_closed = MAX(windows.verified_closed, excluded.verified_closed), "
                 "item_count = excluded.item_count, "
                 "unreadable_items = excluded.unreadable_items, "
-                "unreadable_until = excluded.unreadable_until",
+                "unreadable_until = excluded.unreadable_until, "
+                "unreadable_from = excluded.unreadable_from",
                 (
                     window.window_key,
                     _iso(window.from_utc),
@@ -970,6 +994,7 @@ class Archive:
                     count,
                     unreadable,
                     until if unreadable else None,
+                    first if unreadable else None,
                 ),
             )
             stats.unreadable_windows[window.window_key] = unreadable
@@ -1300,6 +1325,7 @@ class Archive:
                 item_count=row["item_count"],
                 unreadable_items=row["unreadable_items"],
                 unreadable_until=row["unreadable_until"],
+                unreadable_from=row["unreadable_from"],
             )
             for row in self._conn.execute("SELECT * FROM windows")
         }
@@ -1472,6 +1498,7 @@ class Archive:
             fetched_iso = _iso(fetched_at)
             unreadable = 0
             until: str | None = row["unreadable_until"]
+            first: str | None = row["unreadable_from"]
             for payload in payloads:
                 try:
                     record = parse_charge(payload)
@@ -1480,6 +1507,7 @@ class Archive:
                     # toward the page and total checks.
                     unreadable += 1
                     until = merge_unreadable_until(until, unreadable_until(payload))
+                    first = merge_unreadable_from(first, unreadable_from(payload))
                     continue
                 try:
                     conn.execute(
@@ -1492,8 +1520,9 @@ class Archive:
             next_page = page + 1
             conn.execute(
                 "UPDATE jobs SET next_page = ?, status = ?, updated_at = ?, last_error = NULL, "
-                "unreadable_items = unreadable_items + ?, unreadable_until = ? WHERE job_id = ?",
-                (next_page, JOB_RUNNING, _iso(now), unreadable, until, job_id),
+                "unreadable_items = unreadable_items + ?, unreadable_until = ?, "
+                "unreadable_from = ? WHERE job_id = ?",
+                (next_page, JOB_RUNNING, _iso(now), unreadable, until, first, job_id),
             )
             staged = conn.execute(
                 "SELECT (SELECT COUNT(*) FROM job_items WHERE job_id = ?) + unreadable_items "
@@ -1526,7 +1555,7 @@ class Archive:
                 "UPDATE jobs SET status = ?, next_page = 0, expected_total = NULL, "
                 "expected_pages = NULL, per_page = NULL, attempts = ?, last_error = ?, "
                 "not_before = ?, updated_at = ?, started_at = NULL, unreadable_items = 0, "
-                "unreadable_until = NULL "
+                "unreadable_until = NULL, unreadable_from = NULL "
                 "WHERE job_id = ?",
                 (status, attempts, reason, _iso(not_before), _iso(now), job_id),
             )
@@ -1596,6 +1625,7 @@ class Archive:
                     window,
                     unreadable_items=job.unreadable_items,
                     unreadable_until=job.unreadable_until,
+                    unreadable_from=job.unreadable_from,
                 )
                 for window in windows
             ]

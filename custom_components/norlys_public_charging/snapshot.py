@@ -102,14 +102,21 @@ def unreadable_months(
 ) -> list[tuple[str, str]]:
     """Month ranges that charges without a usable id can be billed in.
 
-    For a window (creation month) M with such charges: M, the month after
-    (the stop time may be unknown), and every month up to the latest known
-    billing time, or up to the current month while one can still stop.
+    For a window (creation month) M with such charges: from M, or the month of
+    the earliest known billing time if that is earlier (a charge reported after
+    it stopped), to the month after M (the stop time may be unknown), the
+    month of the latest known billing time, or the current month while one
+    can still stop, whichever is latest.
     """
     ranges: list[tuple[str, str]] = []
     for key, row in windows.items():
         if row.unreadable_items <= 0:
             continue
+        first = key
+        if row.unreadable_from is not None and (
+            earliest := parse_datetime(row.unreadable_from)
+        ) is not None:
+            first = min(first, month_of(earliest, tz))
         last = add_months(key, 1)
         if row.unreadable_until == UNREADABLE_OPEN:
             last = max(last, current)
@@ -117,7 +124,7 @@ def unreadable_months(
             until := parse_datetime(row.unreadable_until)
         ) is not None:
             last = max(last, month_of(until, tz))
-        ranges.append((key, last))
+        ranges.append((first, last))
     return ranges
 
 

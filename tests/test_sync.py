@@ -819,11 +819,13 @@ async def test_unreadable_charge_does_not_block_the_import_of_its_month(env: Env
     meta = await env.meta()
     assert meta[META_IMPORT_STATE] == IMPORT_COMPLETE
     assert "import_skipped_windows" not in meta
-    # The unreadable charge counts toward Monta's total: the import ends at the
-    # real oldest month instead of walking a year of empty months.
+    # The unreadable charge may account for the rest of Monta's total: one
+    # probe confirms that nothing older exists, so the import ends at the real
+    # oldest month instead of walking a year of empty months.
     assert meta["import_oldest_window"] == "2026-08"
     assert meta["import_windows_done"] == 4
     assert meta["import_unreadable"] == 1
+    assert _counter_requests(env) == 2  # discovery and that one probe
     assert await env.count() == 12  # the other September charges are stored
     windows = await run_blocking(env.archive.windows)
     assert windows["2026-09"].unreadable_items == 1
@@ -901,3 +903,141 @@ async def test_unreadable_session_flags_every_month_until_it_stops(env: Env) -> 
     current, previous = await _month_issues(env)
     assert ISSUE_UNREADABLE_ITEMS not in current  # January
     assert ISSUE_UNREADABLE_ITEMS in previous  # December, where it is billed
+
+
+def _without_created_at_for_null_ids(env: Env) -> None:
+    """Monta returns charges whose id is null without a creation time as well."""
+    original = env.server._charges
+
+    def without_created(params: dict[str, Any]):  # type: ignore[no-untyped-def]
+        response = original(params)
+        data = json.loads(response._text)
+        for item in data["data"]:
+            if item["id"] is None:
+                item["createdAt"] = None
+        response._text = json.dumps(data)
+        return response
+
+    env.server._charges = without_created  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize("stored_first", [False, True])
+async def test_import_does_not_stop_early_when_an_unreadable_charge_is_also_stored(
+    env: Env, stored_first: bool
+) -> None:
+    _history(env.server, utc(2026, 8, 1), 1, 1, start_id=1)  # one August charge
+    _history(env.server, utc(2026, 9, 1), 3, 3, start_id=10)  # September to November
+    bad = _unreadable(utc(2026, 11, 10, 8), charge_id=990)
+    env.server.charges[990] = bad
+    if stored_first:
+        # Stored by the rolling sync, then returned without a usable id.
+        await env.engine.async_rolling_sync()
+        bad["id"] = "x"
+    else:
+        # Counted as unreadable by the import, then fixed and stored.
+        bad["id"] = "x"
+    for _ in range(200):
+        await env.engine._step()
+        if (await env.meta()).get("import_windows_done", 0) >= 1:
+            break
+    if not stored_first:
+        bad["id"] = 990
+        env.clock.advance(minutes=15)
+        await env.engine.async_rolling_sync()
+    await env.drain()
+    await _run_for(env, minutes=30)
+    meta = await env.meta()
+    # The charge is counted both as stored and as unreadable; that must not
+    # end the import before August.
+    assert meta[META_IMPORT_STATE] == IMPORT_COMPLETE
+    assert meta["import_oldest_window"] == "2026-08"
+    assert await run_blocking(env.archive.get_charge, 1) is not None
+    assert await env.count() == 11
+
+
+async def test_unreadable_charge_billed_before_its_creation_month_flags_that_month(
+    env: Env,
+) -> None:
+    # Offline charger: the session ran on 31 October (local time), and Monta
+    # created the charge when the charger reported it after midnight.
+    env.server.add(make_charge(1, created_at=utc(2026, 11, 5, 8), started_at=utc(2026, 11, 5, 8),
+                               stopped_at=utc(2026, 11, 5, 9)))
+    bad = make_charge(
+        990, created_at=utc(2026, 10, 31, 23, 30), started_at=utc(2026, 10, 31, 19),
+        stopped_at=utc(2026, 10, 31, 21), kwh="20", price="70",
+    )
+    bad["id"] = "²"
+    env.server.charges["bad"] = bad
+    await env.engine.async_rolling_sync()
+    november = (await run_blocking(env.archive.windows))["2026-11"]
+    assert november.unreadable_from == "2026-10-31T21:00:00.000000+00:00"
+    current, previous = await _month_issues(env)
+    assert ISSUE_UNREADABLE_ITEMS in previous  # October, where it would be billed
+    assert ISSUE_UNREADABLE_ITEMS in current
+    # A background pass over November (here the full check) keeps the time.
+    assert await env.engine.async_request_full_check()
+    await env.drain()
+    november = (await run_blocking(env.archive.windows))["2026-11"]
+    assert (november.unreadable_items, november.unreadable_from) == (
+        1, "2026-10-31T21:00:00.000000+00:00"
+    )
+    assert ISSUE_UNREADABLE_ITEMS in (await _month_issues(env))[1]
+
+
+async def test_old_creation_month_with_an_open_unreadable_charge_is_read_again(
+    env: Env,
+) -> None:
+    _history(env.server, utc(2026, 10, 1), 2, 3)
+    created = utc(2026, 10, 30, 8)
+    bad = make_charge(
+        990, created_at=created, started_at=created, stopped_at=None, kwh=None, price=None,
+        state="charging",
+    )
+    bad["id"] = "²"
+    env.server.charges["bad"] = bad
+    await env.drain()
+    october = (await run_blocking(env.archive.windows))["2026-10"]
+    assert (october.unreadable_items, october.unreadable_until) == (1, "open")
+
+    # On 1 December the session stops, and Monta returns it with a usable id.
+    env.clock.advance(days=12)
+    bad.update(id=990, state="completed", stoppedAt="2026-12-01T09:00:00Z", consumedKwh=30)
+    await env.engine.async_rolling_sync()
+    assert ISSUE_UNREADABLE_ITEMS in (await _month_issues(env))[0]
+    # The rolling sync no longer reads October, and no full check is due yet:
+    # the daily re-read of the creation month picks the charge up.
+    await env.drain()
+    assert await run_blocking(env.archive.get_charge, 990) is not None
+    october = (await run_blocking(env.archive.windows))["2026-10"]
+    assert october.unreadable_items == 0
+    current, previous = await _month_issues(env)
+    assert ISSUE_UNREADABLE_ITEMS not in current and ISSUE_UNREADABLE_ITEMS not in previous
+    assert META_FULL_LAST not in await env.meta()
+
+
+async def test_unreadable_window_before_the_oldest_month_is_read_again(env: Env) -> None:
+    # A new account: every charge is from November. Monta returns one without
+    # id or creation time, so both October and November count it.
+    env.server.add(make_charge(1, created_at=utc(2026, 11, 5, 8), started_at=utc(2026, 11, 5, 8),
+                               stopped_at=utc(2026, 11, 5, 9)))
+    bad = _unreadable(utc(2026, 11, 10, 8), charge_id=None)
+    env.server.charges["bad"] = bad
+    _without_created_at_for_null_ids(env)
+    await env.engine.async_rolling_sync()
+    await env.drain()
+    meta = await env.meta()
+    assert meta[META_IMPORT_STATE] == IMPORT_COMPLETE
+    assert meta["import_oldest_window"] == "2026-11"
+    assert (await run_blocking(env.archive.windows))["2026-10"].unreadable_items == 1
+
+    # Monta fixes the charge. In December the rolling sync no longer reads
+    # October, which lies before the import's oldest month.
+    bad["id"] = 990
+    env.clock.advance(days=15)
+    await env.engine.async_rolling_sync()
+    await env.drain()
+    windows = await run_blocking(env.archive.windows)
+    assert windows["2026-10"].unreadable_items == 0
+    assert windows["2026-10"].unreadable_until is None
+    current, previous = await _month_issues(env)
+    assert ISSUE_UNREADABLE_ITEMS not in previous  # November

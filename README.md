@@ -274,16 +274,22 @@ eller ændringsmarkører.
 - **Dubletter og rettelser:** Ladninger identificeres ved `id`; den nyeste `updatedAt` vinder,
   og tidligere versioner gemmes som revisioner.
 - **Ladninger uden brugbart id:** Leverer Monta en ladning, hvis `id` ikke er et almindeligt
-  heltal, kan den ikke gemmes. Den tælles stadig med i sidekontrollen og i importens
-  fuldførelse, så månedens øvrige ladninger gemmes som normalt. Antallet gemmes pr.
-  oprettelsesmåned sammen med det seneste tidspunkt, ladningen kan afregnes efter. Alle
-  måneder fra oprettelsesmåneden til den måned, ladningen senest kan afregnes i (mindst
-  måneden efter, og indeværende måned så længe ladningen ikke er afsluttet), får bemærkningen
-  *ladning uden brugbart id* og er mindst *Foreløbig*. I den gennemgang markeres ingen
-  ladninger som manglende fra API'et. En advarsel i loggen nævner måneden. Kun en gennemgang,
-  der dækker hele måneden (eller den løbende måned frem til nu), kan nulstille antallet; et
-  afbrudt eller forsinket job gør det ikke. Når Monta igen leverer ladningen korrekt, gemmes
-  den, og bemærkningen forsvinder.
+  heltal, kan den ikke gemmes. Den tælles stadig med i sidekontrollen, så månedens øvrige
+  ladninger gemmes som normalt. Antallet gemmes pr. oprettelsesmåned sammen med det tidligste
+  og seneste tidspunkt, ladningen kan afregnes efter (stoptid, ellers start- eller
+  oprettelsestid). Månederne fra oprettelsesmåneden – eller en tidligere afregningsmåned, fx
+  når en offline lader indberetter en ladning efter midnat – til den seneste mulige
+  afregningsmåned får bemærkningen *ladning uden brugbart id* og er mindst *Foreløbig*.
+  Den seneste måned er mindst måneden efter oprettelsen, og indeværende måned så længe
+  ladningen hverken har en stoptid eller er afsluttet. I den gennemgang markeres ingen
+  ladninger som manglende fra API'et, og en advarsel i loggen nævner måneden.
+  Oprettelsesmåneder før forrige måned læses igen én gang i døgnet (én måned ad gangen,
+  normalt én forespørgsel), så en ladning, Monta har rettet, gemmes, og bemærkningerne følger
+  ladningens status; forrige og indeværende måned læses alligevel hvert 15. minut. Kun en
+  gennemgang, der dækker hele måneden (eller den løbende måned frem til nu), kan nulstille
+  antallet; et afbrudt eller forsinket job gør det ikke. Historikimporten afslutter aldrig ud
+  fra sådanne ladninger alene: mangler der kun dem i Montas total, spørger den med én
+  forespørgsel, om der findes ældre ladninger, før den stopper.
 - **Ikke-afsluttede ladninger:** Ladninger ældre end vinduet kontrolleres enkeltvis med
   `GET /charges/{id}` i begrænsede baggrundsjob. Fejler en kontrol, ventes der 30 min, 1 t,
   2 t … højst 24 t, og kontrolplanen for ladningen rykkes ikke frem. Et 403-svar for en enkelt
@@ -474,7 +480,9 @@ endpoints. De dækker blandt andet:
 - backup under opstart og drift (også en backup, der aldrig slutter), låst arkiv, pause efter
   429 på tværs af genindlæsning, at Home Assistants opstart ikke venter på synkroniseringen
 - usandsynlige tidsstempler, ladninger uden måned og ladninger uden brugbart id (løbende
-  synkronisering og import), migrering af arkivskemaet og en ny backup midt i en udløbende pause
+  synkronisering, import der ikke stopper for tidligt, afregning før oprettelsesmåneden,
+  daglig genlæsning og delvise gennemgange), migrering af arkivskemaet (også
+  udviklingsudgaver) og en ny backup midt i en udløbende pause
 - administratorkrav for tjeneste og knap, CSV-formelneutralisering og månedsgrænser
 
 GitHub Actions kører HACS-validering, hassfest og pytest

@@ -257,7 +257,7 @@ def test_migration_from_older_schema_keeps_backup(tmp_path: Path, monkeypatch: p
         assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION + 1
 
 
-def test_migration_to_schema_2_keeps_windows_and_jobs(
+def test_migration_to_the_current_schema_keeps_windows_and_jobs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from custom_components.norlys_public_charging import archive as archive_module
@@ -276,14 +276,58 @@ def test_migration_to_schema_2_keeps_windows_and_jobs(
         arc.close()
     upgraded = Archive(path, "acct1")
     upgraded.open()
-    assert upgraded.schema_version() == SCHEMA_VERSION == 2
+    assert upgraded.schema_version() == SCHEMA_VERSION == 3
     window = upgraded.windows()["2026-10"]
     assert window.verified_closed and window.item_count == 3 and window.unreadable_items == 0
+    assert window.unreadable_until is None and window.unreadable_from is None
     job_id = upgraded.create_job(KIND_IMPORT, NOW, window_key="2026-09")
     job = upgraded.get_job(job_id)
-    assert job is not None and job.unreadable_items == 0
+    assert job is not None and job.unreadable_items == 0 and job.unreadable_from is None
     upgraded.close()
     assert (tmp_path / "v1.sqlite3.schema1.bak").exists()
+
+
+@pytest.mark.parametrize("had_until", [False, True])
+def test_development_schema_2_archives_are_completed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, had_until: bool
+) -> None:
+    """Schema 2 existed in two development forms: with and without unreadable_until."""
+    from custom_components.norlys_public_charging import archive as archive_module
+
+    path = tmp_path / "v2.sqlite3"
+    with monkeypatch.context() as patched:
+        patched.setattr(archive_module, "SCHEMA_VERSION", 2)
+        arc = Archive(path, "acct1")
+        arc.open()
+        assert arc._conn is not None
+        columns, values = "", ""
+        if had_until:
+            arc._conn.execute("ALTER TABLE windows ADD COLUMN unreadable_until TEXT")
+            arc._conn.execute("ALTER TABLE jobs ADD COLUMN unreadable_until TEXT")
+            columns, values = ", unreadable_until", ", 'open'"
+        arc._conn.execute(
+            "INSERT INTO windows (window_key, from_utc, to_utc, verified_at, verified_closed, "
+            f"item_count, unreadable_items{columns}) VALUES ('2026-10', "
+            "'2026-09-30T22:00:00+00:00', '2026-10-31T23:00:00+00:00', "
+            f"'2026-11-02T00:00:00+00:00', 1, 3, 1{values})"
+        )
+        arc.close()
+    upgraded = Archive(path, "acct1")
+    upgraded.open()
+    assert upgraded.schema_version() == 3
+    window = upgraded.windows()["2026-10"]
+    assert window.unreadable_items == 1
+    assert window.unreadable_until == ("open" if had_until else None)
+    assert window.unreadable_from is None
+    spec = WindowSpec("2026-11", utc(2026, 10, 31, 23), utc(2026, 11, 30, 23), True,
+                      unreadable_items=1, unreadable_until="open",
+                      unreadable_from="2026-11-03T08:00:00.000000+00:00")
+    upgraded.commit_fetched([], NOW, NOW, windows=[spec])
+    assert upgraded.windows()["2026-11"].unreadable_from == "2026-11-03T08:00:00.000000+00:00"
+    job_id = upgraded.create_job(KIND_IMPORT, NOW, window_key="2026-09")
+    assert upgraded.get_job(job_id) is not None
+    upgraded.close()
+    assert (tmp_path / "v2.sqlite3.schema2.bak").exists()
 
 
 def test_unreadable_items_count_toward_the_page_and_reset_on_restart(archive: Archive) -> None:
@@ -298,10 +342,12 @@ def test_unreadable_items_count_toward_the_page_and_reset_on_restart(archive: Ar
     assert outcome.status == PAGE_OK and outcome.done and outcome.staged_total == 2
     job = archive.get_job(job_id)
     assert job is not None and job.unreadable_items == 1
-    # A restart discards the staged pages, the count included.
+    assert job.unreadable_until is not None and job.unreadable_from is not None
+    # A restart discards the staged pages, the count and times included.
     assert archive.restart_job(job_id, "test", NOW, max_attempts=5)
     job = archive.get_job(job_id)
     assert job is not None and job.unreadable_items == 0
+    assert job.unreadable_until is None and job.unreadable_from is None
 
 
 def test_a_partial_pass_does_not_clear_the_unreadable_count(archive: Archive) -> None:
@@ -327,6 +373,23 @@ def test_a_partial_pass_does_not_clear_the_unreadable_count(archive: Archive) ->
     # A pass over the whole month decides as well.
     assert commit(after, 0, fully_covered=True) == 0
     assert archive.windows()["2026-11"].unreadable_until is None
+
+
+def test_a_partial_pass_keeps_the_earliest_billing_time(archive: Archive) -> None:
+    november = (utc(2026, 10, 31, 23), utc(2026, 11, 30, 23))
+    after = utc(2026, 12, 5, 12)
+    early, late = "2026-10-31T21:00:00.000000+00:00", "2026-11-20T09:00:00.000000+00:00"
+
+    def commit(first: str, *, fully_covered: bool) -> str | None:
+        spec = WindowSpec("2026-11", *november, fully_covered, unreadable_items=1,
+                          unreadable_until=late, unreadable_from=first,
+                          covered_to=None if fully_covered else utc(2026, 11, 30, 21))
+        archive.commit_fetched([], after, after, windows=[spec])
+        return archive.windows()["2026-11"].unreadable_from
+
+    assert commit(early, fully_covered=True) == early
+    assert commit(late, fully_covered=False) == early  # a partial pass may have missed it
+    assert commit(late, fully_covered=True) == late  # a whole pass decides
 
 
 def test_closed_archive_raises(tmp_path: Path) -> None:

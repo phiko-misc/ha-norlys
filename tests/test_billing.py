@@ -47,9 +47,11 @@ from custom_components.norlys_public_charging.history import _safe_text
 from custom_components.norlys_public_charging.models import (
     UNREADABLE_OPEN,
     InvalidChargeError,
+    merge_unreadable_from,
     merge_unreadable_until,
     parse_charge,
     parse_datetime,
+    unreadable_from,
     unreadable_until,
 )
 
@@ -601,6 +603,13 @@ def test_csv_local_time_never_overflows() -> None:
         ),
         ({"state": "completed"}, None),
         ({"state": None, "stoppedAt": "garbage"}, UNREADABLE_OPEN),
+        (
+            {"state": " Completed ", "startedAt": "2026-10-05T08:00:00Z"},
+            "2026-10-05T08:00:00.000000+00:00",
+        ),
+        ({"state": "COMPLETED", "createdAt": "2026-10-05T07:00:00Z"},
+         "2026-10-05T07:00:00.000000+00:00"),
+        ({"state": 5, "startedAt": "2026-10-05T08:00:00Z"}, UNREADABLE_OPEN),
     ],
 )
 def test_unreadable_until_is_the_latest_billing_time(payload: object, expected: str | None) -> None:
@@ -616,3 +625,35 @@ def test_merge_unreadable_until_keeps_the_latest() -> None:
     assert merge_unreadable_until(None, None) is None
     assert merge_unreadable_until(late, UNREADABLE_OPEN) == UNREADABLE_OPEN
     assert merge_unreadable_until(UNREADABLE_OPEN, None) == UNREADABLE_OPEN
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ("not a charge", None),
+        ({"state": "completed"}, None),
+        (
+            {"stoppedAt": "2026-10-31T21:00:00Z", "startedAt": "2026-10-31T19:00:00Z",
+             "createdAt": "2026-10-31T23:30:00Z"},
+            "2026-10-31T21:00:00.000000+00:00",
+        ),
+        (
+            {"state": "charging", "startedAt": "2026-10-31T19:00:00Z",
+             "createdAt": "2026-10-31T23:30:00Z"},
+            "2026-10-31T19:00:00.000000+00:00",
+        ),
+        ({"createdAt": "2026-11-03T08:00:00Z", "stoppedAt": "1970-01-01T00:00:00Z"},
+         "2026-11-03T08:00:00.000000+00:00"),
+    ],
+)
+def test_unreadable_from_is_the_earliest_billing_time(payload: object, expected: str | None) -> None:
+    assert unreadable_from(payload) == expected
+
+
+def test_merge_unreadable_from_keeps_the_earliest() -> None:
+    early, late = "2026-10-31T21:00:00.000000+00:00", "2026-12-01T09:00:00.000000+00:00"
+    assert merge_unreadable_from(early, late) == early
+    assert merge_unreadable_from(late, early) == early
+    assert merge_unreadable_from(None, late) == late
+    assert merge_unreadable_from(late, None) == late
+    assert merge_unreadable_from(None, None) is None

@@ -44,11 +44,14 @@ Første version.
   vises som advarsel.
 - En ladning, hvis id ikke er et almindeligt heltal (andre tegn end cifrene 0–9 eller uden for
   64-bit-området), stopper ikke længere synkroniseringen og blokerer ikke månedens øvrige
-  ladninger. Den tælles med i sidekontrollen og i importens fuldførelse, gør alle måneder fra
-  oprettelsesmåneden til den måned, ladningen senest kan afregnes i, *Foreløbige* med en
-  bemærkning, logges som advarsel og forhindrer, at ladninger markeres som manglende i den
-  gennemgang. Kun en gennemgang af hele måneden kan nulstille optællingen. Arkivet får
-  skemaversion 2 til optællingen (automatisk migrering med kopi).
+  ladninger. Den tælles med i sidekontrollen, gør alle måneder, ladningen kan afregnes i
+  (fra oprettelsesmåneden eller en tidligere stopmåned til den seneste mulige), *Foreløbige*
+  med en bemærkning, logges som advarsel og forhindrer, at ladninger markeres som manglende i
+  den gennemgang. Kun en gennemgang af hele måneden (eller den løbende måned frem til nu) kan
+  nulstille optællingen. Ældre oprettelsesmåneder med sådanne ladninger læses igen dagligt.
+  Importen afslutter først, når én ekstra forespørgsel har bekræftet, at der ikke findes ældre
+  ladninger. Arkivet får skemaversion 3 (automatisk migrering med kopi; også
+  udviklingsudgaver af skemaversion 2 opgraderes).
 - Datakvalitetsproblemer gør en måned mindst *Foreløbig*; ukendt status regnes som ikke afsluttet.
 - CSV-felter neutraliseres også mod formler inde i feltet.
 - Opstarten venter højst 20 sekunder på Monta; en afbrudt synkronisering fortsætter straks

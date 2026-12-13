@@ -63,9 +63,11 @@ from .const import (
 )
 from .models import (
     InvalidChargeError,
+    merge_unreadable_from,
     merge_unreadable_until,
     parse_charge,
     parse_datetime,
+    unreadable_from,
     unreadable_until,
 )
 
@@ -87,6 +89,9 @@ ERROR_INCONSISTENT = "inconsistent_pages"
 EMPTY_WINDOWS_BEFORE_PROBE = 12
 STALE_RESUME_AFTER = timedelta(hours=1)
 FAILED_WINDOW_COOLDOWN = timedelta(hours=24)
+# Older creation months with charges without a usable id are read again this
+# often, so a charge Monta has fixed is stored and the flags follow its state.
+UNREADABLE_RECHECK_AFTER = timedelta(hours=24)
 MAX_ROLLING_ATTEMPTS = 3
 MAX_JOB_ERRORS = 8
 # A failed discovery/import/probe job is retried after an escalating pause
@@ -142,20 +147,38 @@ def _seconds(value: datetime) -> datetime:
     return value.replace(microsecond=0)
 
 
+# A charge without a usable id: (createdAt, unreadable_until, unreadable_from).
+Unreadable = tuple[datetime | None, str | None, str | None]
+# Per window: (count, latest billing time, earliest billing time).
+UnreadableSummary = tuple[int, str | None, str | None]
+
+
+def unreadable_summary(payload: Any) -> Unreadable:
+    """What is kept of a charge that has no usable id."""
+    created = (
+        parse_datetime(payload.get("createdAt")) if isinstance(payload, Mapping) else None
+    )
+    return created, unreadable_until(payload), unreadable_from(payload)
+
+
 def _unreadable_per_month(
-    items: Sequence[tuple[datetime | None, str | None]], months: Sequence[str], tz: ZoneInfo
-) -> dict[str, tuple[int, str | None]]:
-    """Count unreadable charges, given as (createdAt, unreadable_until), per month.
+    items: Sequence[Unreadable], months: Sequence[str], tz: ZoneInfo
+) -> dict[str, UnreadableSummary]:
+    """Summarise unreadable charges per creation month.
 
     A charge whose createdAt is unknown (or outside ``months``) is counted in
     every month: it could belong to any of them.
     """
-    result: dict[str, tuple[int, str | None]] = dict.fromkeys(months, (0, None))
-    for created, until in items:
+    result: dict[str, UnreadableSummary] = dict.fromkeys(months, (0, None, None))
+    for created, until, first in items:
         month = month_of(created, tz) if created is not None else None
         for key in [month] if month in result else list(result):
-            count, latest = result[key]
-            result[key] = (count + 1, merge_unreadable_until(latest, until))
+            count, latest, earliest = result[key]
+            result[key] = (
+                count + 1,
+                merge_unreadable_until(latest, until),
+                merge_unreadable_from(earliest, first),
+            )
     return result
 
 
@@ -270,7 +293,7 @@ class SyncEngine:
         month: str,
         *,
         upto: datetime | None = None,
-        unreadable: tuple[int, str | None] = (0, None),
+        unreadable: UnreadableSummary = (0, None, None),
     ) -> WindowSpec:
         start, end = month_bounds_utc(month, self.tz)
         return WindowSpec(
@@ -280,6 +303,7 @@ class SyncEngine:
             fully_covered=upto is None or upto >= end,
             unreadable_items=unreadable[0],
             unreadable_until=unreadable[1],
+            unreadable_from=unreadable[2],
             covered_to=upto,
         )
 
@@ -329,7 +353,7 @@ class SyncEngine:
         last_problem = "unknown"
         for _attempt in range(MAX_ROLLING_ATTEMPTS):
             items: list[Mapping[str, Any]] = []
-            unreadable: list[tuple[datetime | None, str | None]] = []
+            unreadable: list[Unreadable] = []
             seen: set[int] = set()
             expected: tuple[int, int] | None = None
             first_meta: PageMeta | None = None
@@ -352,12 +376,7 @@ class SyncEngine:
                     try:
                         charge_id = parse_charge(payload).charge_id
                     except InvalidChargeError:
-                        created = (
-                            parse_datetime(payload.get("createdAt"))
-                            if isinstance(payload, Mapping)
-                            else None
-                        )
-                        unreadable.append((created, unreadable_until(payload)))
+                        unreadable.append(unreadable_summary(payload))
                         continue
                     if charge_id in seen:
                         problem = "duplicate_id"
@@ -672,10 +691,24 @@ class SyncEngine:
                 lambda: self.archive.failed_job_windows(KIND_GAP, now - FAILED_WINDOW_COOLDOWN)
             )
             # The previous month is verified by the rolling sync.
-            for month in month_range(oldest, add_months(current, -2)):
-                row = windows.get(month)
-                if row is not None and row.verified_closed:
-                    continue
+            last_gap = add_months(current, -2)
+            months = [
+                month
+                for month in month_range(oldest, last_gap)
+                if (row := windows.get(month)) is None or not row.verified_closed
+            ]
+            # Charges without a usable id: read their creation months again
+            # (also any before the import's oldest month), so a charge Monta
+            # has fixed is stored and the flagged months follow its state.
+            months += [
+                key
+                for key, row in sorted(windows.items())
+                if row.unreadable_items > 0
+                and key <= last_gap
+                and key not in months
+                and (row.verified_at is None or now - row.verified_at >= UNREADABLE_RECHECK_AFTER)
+            ]
+            for month in months:
                 if month in failed_recently:
                     continue
                 start, end = month_bounds_utc(month, self.tz)
@@ -958,7 +991,9 @@ class SyncEngine:
         present = await self._run(
             lambda: self.archive.count_present_created_between(job.from_utc, import_to)
         )
-        # Import windows do not overlap, so each unreadable charge counts once.
+        # Charges without a usable id seen by the import so far. Only a hint:
+        # one may since have been stored (and be in ``present`` too), or lie
+        # on a month boundary and be seen twice.
         unreadable = int(meta.get(META_IMPORT_UNREADABLE, 0)) + stats.invalid
         empty = (
             0 if stats.received or stats.invalid else int(meta.get(META_IMPORT_EMPTY, 0)) + 1
@@ -970,7 +1005,7 @@ class SyncEngine:
             META_IMPORT_EMPTY: empty,
             META_IMPORT_UNREADABLE: unreadable,
         }
-        if present + unreadable >= total or year <= IMPORT_FLOOR_YEAR:
+        if present >= total or year <= IMPORT_FLOOR_YEAR:
             update |= {
                 META_IMPORT_STATE: IMPORT_COMPLETE,
                 META_IMPORT_OLDEST: job.window_key,
@@ -981,6 +1016,11 @@ class SyncEngine:
         else:
             update[META_IMPORT_NEXT] = add_months(job.window_key, -1)
             update[META_IMPORT_OLDEST] = job.window_key
+            if present + unreadable >= total:
+                # The charges without a usable id may account for the rest.
+                # Ask Monta whether anything older exists (the probe) rather
+                # than conclude it: a wrong guess would skip old months.
+                update[META_IMPORT_EMPTY] = max(empty, EMPTY_WINDOWS_BEFORE_PROBE)
         await self._run(lambda: self.archive.set_meta(update))
 
     # -- old open sessions ---------------------------------------------------------

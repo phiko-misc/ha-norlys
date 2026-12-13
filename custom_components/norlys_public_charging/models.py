@@ -81,10 +81,28 @@ def unreadable_until(payload: Any) -> str | None:
     stopped = parse_datetime(payload.get("stoppedAt"))
     if stopped is not None:
         return format_datetime(stopped)
-    if payload.get("state") != FINAL_STATE:
+    state = payload.get("state")
+    if not (isinstance(state, str) and state.strip().lower() == FINAL_STATE):
+        # Normalised as in parse_charge: an unknown state is not final.
         return UNREADABLE_OPEN
     started = parse_datetime(payload.get("startedAt")) or parse_datetime(payload.get("createdAt"))
     return format_datetime(started)
+
+
+def unreadable_from(payload: Any) -> str | None:
+    """The earliest time a charge without a usable id can be billed at (ISO UTC).
+
+    Its stop time if known; otherwise its start (or creation) time, which a
+    completed charge without a stop time is billed by. A charge that is still
+    open stops no earlier than that. None if no time is known.
+    """
+    if not isinstance(payload, Mapping):
+        return None
+    return format_datetime(
+        parse_datetime(payload.get("stoppedAt"))
+        or parse_datetime(payload.get("startedAt"))
+        or parse_datetime(payload.get("createdAt"))
+    )
 
 
 def merge_unreadable_until(first: str | None, second: str | None) -> str | None:
@@ -94,6 +112,13 @@ def merge_unreadable_until(first: str | None, second: str | None) -> str | None:
     if first is None or second is None:
         return first or second
     return max(first, second)  # same ISO UTC format: text order is time order
+
+
+def merge_unreadable_from(first: str | None, second: str | None) -> str | None:
+    """The earlier of two unreadable_from values (None: unknown, ignored)."""
+    if first is None or second is None:
+        return first or second
+    return min(first, second)
 
 
 def format_datetime(value: datetime | None) -> str | None:
