@@ -274,11 +274,16 @@ eller ændringsmarkører.
 - **Dubletter og rettelser:** Ladninger identificeres ved `id`; den nyeste `updatedAt` vinder,
   og tidligere versioner gemmes som revisioner.
 - **Ladninger uden brugbart id:** Leverer Monta en ladning, hvis `id` ikke er et almindeligt
-  heltal, kan den ikke gemmes. Den tælles stadig med i sidekontrollen, så månedens øvrige
-  ladninger gemmes som normalt. Antallet gemmes pr. oprettelsesmåned; den måned og måneden
-  efter får bemærkningen *ladning uden brugbart id* og er mindst *Foreløbig*, og i den
-  gennemgang markeres ingen ladninger som manglende fra API'et. En advarsel i loggen nævner
-  måneden. Når Monta igen leverer ladningen korrekt, gemmes den, og bemærkningen forsvinder.
+  heltal, kan den ikke gemmes. Den tælles stadig med i sidekontrollen og i importens
+  fuldførelse, så månedens øvrige ladninger gemmes som normalt. Antallet gemmes pr.
+  oprettelsesmåned sammen med det seneste tidspunkt, ladningen kan afregnes efter. Alle
+  måneder fra oprettelsesmåneden til den måned, ladningen senest kan afregnes i (mindst
+  måneden efter, og indeværende måned så længe ladningen ikke er afsluttet), får bemærkningen
+  *ladning uden brugbart id* og er mindst *Foreløbig*. I den gennemgang markeres ingen
+  ladninger som manglende fra API'et. En advarsel i loggen nævner måneden. Kun en gennemgang,
+  der dækker hele måneden (eller den løbende måned frem til nu), kan nulstille antallet; et
+  afbrudt eller forsinket job gør det ikke. Når Monta igen leverer ladningen korrekt, gemmes
+  den, og bemærkningen forsvinder.
 - **Ikke-afsluttede ladninger:** Ladninger ældre end vinduet kontrolleres enkeltvis med
   `GET /charges/{id}` i begrænsede baggrundsjob. Fejler en kontrol, ventes der 30 min, 1 t,
   2 t … højst 24 t, og kontrolplanen for ladningen rykkes ikke frem. Et 403-svar for en enkelt
@@ -345,8 +350,8 @@ offentliggjort): 29 ladninger, heraf 23 med energi og 6 med 0 kWh, i alt 482,72 
   stoptid) gør altid måneden mindst *Foreløbig*; en negativ pris bruges aldrig som et beløb.
   En ladning uden kendt status regnes som ikke afsluttet. En pris på præcis 0 kræver ingen
   valuta. Tidsstempler før 2. januar 2000 eller fra 31. december 2099 (UTC), fx `1970-01-01`
-  eller `9999-12-31`, regnes som ukendte; grænserne sikrer, at ethvert kendt tidspunkt hører til
-  en måned, der kan vises, i enhver tidszone. En afsluttet ladning med ukendt stoptid henføres efter starttid (eller
+  eller `9999-12-31`, regnes som ukendte; grænserne sikrer, at ethvert kendt tidspunkt i
+  enhver tidszone hører til en måned mellem 2000-01 og 2099-12. En afsluttet ladning med ukendt stoptid henføres efter starttid (eller
   oprettelsestid) og gør måneden mindst *Foreløbig* (manglende stoptid). Ladninger, der ikke
   kan henføres til nogen måned, der kan vises – uden noget brugbart tidspunkt eller med en
   stoptid efter indeværende måned – tælles i oversigtens advarsel og i attributten

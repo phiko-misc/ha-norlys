@@ -45,9 +45,12 @@ from custom_components.norlys_public_charging.billing import (
 )
 from custom_components.norlys_public_charging.history import _safe_text
 from custom_components.norlys_public_charging.models import (
+    UNREADABLE_OPEN,
     InvalidChargeError,
+    merge_unreadable_until,
     parse_charge,
     parse_datetime,
+    unreadable_until,
 )
 
 from .fake_monta import make_charge
@@ -576,3 +579,40 @@ def test_csv_local_time_never_overflows() -> None:
 
     assert _local(datetime(9999, 12, 31, 23, 30, tzinfo=UTC), CPH) == ""
     assert _local(utc(2026, 11, 1, 12), CPH) == "2026-11-01T13:00:00+01:00"
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ("not a charge", UNREADABLE_OPEN),
+        ({"state": "charging", "createdAt": "2026-11-03T08:00:00Z"}, UNREADABLE_OPEN),
+        (
+            {"state": "charging", "stoppedAt": "2026-11-04T08:00:00Z"},
+            "2026-11-04T08:00:00.000000+00:00",
+        ),
+        (
+            {"state": "completed", "stoppedAt": "1970-01-01T00:00:00Z",
+             "startedAt": "2026-11-03T09:00:00Z"},
+            "2026-11-03T09:00:00.000000+00:00",
+        ),
+        (
+            {"state": "completed", "createdAt": "2026-11-03T08:00:00Z"},
+            "2026-11-03T08:00:00.000000+00:00",
+        ),
+        ({"state": "completed"}, None),
+        ({"state": None, "stoppedAt": "garbage"}, UNREADABLE_OPEN),
+    ],
+)
+def test_unreadable_until_is_the_latest_billing_time(payload: object, expected: str | None) -> None:
+    assert unreadable_until(payload) == expected
+
+
+def test_merge_unreadable_until_keeps_the_latest() -> None:
+    early, late = "2026-11-03T08:00:00.000000+00:00", "2026-12-01T09:00:00.000000+00:00"
+    assert merge_unreadable_until(early, late) == late
+    assert merge_unreadable_until(late, early) == late
+    assert merge_unreadable_until(None, early) == early
+    assert merge_unreadable_until(early, None) == early
+    assert merge_unreadable_until(None, None) is None
+    assert merge_unreadable_until(late, UNREADABLE_OPEN) == UNREADABLE_OPEN
+    assert merge_unreadable_until(UNREADABLE_OPEN, None) == UNREADABLE_OPEN

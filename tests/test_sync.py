@@ -819,6 +819,11 @@ async def test_unreadable_charge_does_not_block_the_import_of_its_month(env: Env
     meta = await env.meta()
     assert meta[META_IMPORT_STATE] == IMPORT_COMPLETE
     assert "import_skipped_windows" not in meta
+    # The unreadable charge counts toward Monta's total: the import ends at the
+    # real oldest month instead of walking a year of empty months.
+    assert meta["import_oldest_window"] == "2026-08"
+    assert meta["import_windows_done"] == 4
+    assert meta["import_unreadable"] == 1
     assert await env.count() == 12  # the other September charges are stored
     windows = await run_blocking(env.archive.windows)
     assert windows["2026-09"].unreadable_items == 1
@@ -862,3 +867,37 @@ async def test_full_check_with_an_unreadable_charge_marks_nothing_missing(env: E
     assert windows["2026-08"].unreadable_items == 0
     stored = await run_blocking(env.archive.get_charge, 2)
     assert stored is not None and stored.missing_since is not None
+
+
+async def test_unreadable_session_flags_every_month_until_it_stops(env: Env) -> None:
+    _history(env.server, utc(2026, 10, 1), 2, 3)
+    created = utc(2026, 10, 30, 8)
+    bad = make_charge(
+        990, created_at=created, started_at=created, stopped_at=None, kwh=None, price=None,
+        state="charging",
+    )
+    bad["id"] = "²"
+    env.server.charges["bad"] = bad
+    await env.drain()
+    await env.engine.async_rolling_sync()
+    october = (await run_blocking(env.archive.windows))["2026-10"]
+    assert (october.unreadable_items, october.unreadable_until) == (1, "open")
+
+    # In December the session stops on 1 December. The rolling sync no longer
+    # reads October, but December is still flagged: the charge was open.
+    env.clock.advance(days=12)
+    bad.update(state="completed", stoppedAt="2026-12-01T09:00:00Z", consumedKwh=300)
+    await env.engine.async_rolling_sync()
+    current, previous = await _month_issues(env)
+    assert ISSUE_UNREADABLE_ITEMS in current and ISSUE_UNREADABLE_ITEMS in previous
+
+    # A full check reads October again and learns when the charge stopped.
+    assert await env.engine.async_request_full_check()
+    await env.drain()
+    october = (await run_blocking(env.archive.windows))["2026-10"]
+    assert october.unreadable_until == "2026-12-01T09:00:00.000000+00:00"
+    env.clock.advance(days=35)  # January 2027
+    await env.engine.async_rolling_sync()
+    current, previous = await _month_issues(env)
+    assert ISSUE_UNREADABLE_ITEMS not in current  # January
+    assert ISSUE_UNREADABLE_ITEMS in previous  # December, where it is billed

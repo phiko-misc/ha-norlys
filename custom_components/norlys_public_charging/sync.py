@@ -61,7 +61,13 @@ from .const import (
     OPEN_SESSION_CHECK_SCHEDULE,
     OPEN_SESSION_MAX_INTERVAL,
 )
-from .models import InvalidChargeError, parse_charge, parse_datetime
+from .models import (
+    InvalidChargeError,
+    merge_unreadable_until,
+    parse_charge,
+    parse_datetime,
+    unreadable_until,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -113,6 +119,9 @@ META_IMPORT_OLDEST = "import_oldest_window"
 META_IMPORT_EMPTY = "import_empty_streak"
 META_IMPORT_DONE_AT = "import_completed_at"
 META_IMPORT_WINDOWS = "import_windows_done"
+# Charges without a usable id met by the import: they count toward the total
+# Monta reported, but can never be present in the archive.
+META_IMPORT_UNREADABLE = "import_unreadable"
 META_LAST_SUCCESS = "last_rolling_success"
 META_FULL_RUN = "full_check_run_id"
 META_FULL_TOTAL = "full_check_total"
@@ -134,22 +143,20 @@ def _seconds(value: datetime) -> datetime:
 
 
 def _unreadable_per_month(
-    created: Sequence[datetime | None], months: Sequence[str], tz: ZoneInfo
-) -> dict[str, int]:
-    """Count unreadable charges per createdAt month.
+    items: Sequence[tuple[datetime | None, str | None]], months: Sequence[str], tz: ZoneInfo
+) -> dict[str, tuple[int, str | None]]:
+    """Count unreadable charges, given as (createdAt, unreadable_until), per month.
 
     A charge whose createdAt is unknown (or outside ``months``) is counted in
     every month: it could belong to any of them.
     """
-    counts = dict.fromkeys(months, 0)
-    for value in created:
-        month = month_of(value, tz) if value is not None else None
-        if month in counts:
-            counts[month] += 1
-        else:
-            for key in counts:
-                counts[key] += 1
-    return counts
+    result: dict[str, tuple[int, str | None]] = dict.fromkeys(months, (0, None))
+    for created, until in items:
+        month = month_of(created, tz) if created is not None else None
+        for key in [month] if month in result else list(result):
+            count, latest = result[key]
+            result[key] = (count + 1, merge_unreadable_until(latest, until))
+    return result
 
 
 def check_page(
@@ -259,7 +266,11 @@ class SyncEngine:
     # -- helpers -----------------------------------------------------------------
 
     def _window_spec(
-        self, month: str, *, upto: datetime | None = None, unreadable_items: int = 0
+        self,
+        month: str,
+        *,
+        upto: datetime | None = None,
+        unreadable: tuple[int, str | None] = (0, None),
     ) -> WindowSpec:
         start, end = month_bounds_utc(month, self.tz)
         return WindowSpec(
@@ -267,25 +278,27 @@ class SyncEngine:
             from_utc=start,
             to_utc=end,
             fully_covered=upto is None or upto >= end,
-            unreadable_items=unreadable_items,
+            unreadable_items=unreadable[0],
+            unreadable_until=unreadable[1],
+            covered_to=upto,
         )
 
-    def _log_unreadable(self, counts: Mapping[str, int]) -> None:
-        """Warn when the number of charges without a usable id changes."""
-        for month, count in sorted(counts.items()):
+    def _log_unreadable(self, stats: CommitStats) -> None:
+        """Warn when a window's stored number of charges without a usable id changes."""
+        for month, count in sorted(stats.unreadable_windows.items()):
             if self._unreadable_logged.get(month, 0) == count:
                 continue
             self._unreadable_logged[month] = count
             if count:
                 _LOGGER.warning(
-                    "Monta returned %d charge(s) created in %s without a usable id; they "
-                    "cannot be stored, and the months they can belong to are marked as "
-                    "provisional",
+                    "Monta returned %d charge(s) without a usable id among the charges for "
+                    "%s (by creation month); they cannot be stored, and the months they can "
+                    "be billed in are marked as provisional",
                     count,
                     month,
                 )
             else:
-                _LOGGER.info("All charges created in %s have a usable id again", month)
+                _LOGGER.info("All charges for %s have a usable id again", month)
 
     def _record_error(self, code: str, now: datetime) -> None:
         self.status.last_error = code
@@ -306,17 +319,17 @@ class SyncEngine:
 
     async def _fetch_all_pages(
         self, from_utc: datetime, to_utc: datetime
-    ) -> tuple[list[Mapping[str, Any]], PageMeta, list[datetime | None]]:
+    ) -> tuple[list[Mapping[str, Any]], PageMeta, list[tuple[datetime | None, str | None]]]:
         """Fetch a complete, consistent window in one go (rolling sync).
 
-        Also returns the createdAt (None if unknown) of each charge that had
-        no usable id: such charges cannot be stored, but they count toward
-        the page and total checks.
+        Also returns (createdAt, unreadable_until) of each charge that had no
+        usable id: such charges cannot be stored, but they count toward the
+        page and total checks.
         """
         last_problem = "unknown"
         for _attempt in range(MAX_ROLLING_ATTEMPTS):
             items: list[Mapping[str, Any]] = []
-            unreadable: list[datetime | None] = []
+            unreadable: list[tuple[datetime | None, str | None]] = []
             seen: set[int] = set()
             expected: tuple[int, int] | None = None
             first_meta: PageMeta | None = None
@@ -339,11 +352,12 @@ class SyncEngine:
                     try:
                         charge_id = parse_charge(payload).charge_id
                     except InvalidChargeError:
-                        unreadable.append(
+                        created = (
                             parse_datetime(payload.get("createdAt"))
                             if isinstance(payload, Mapping)
                             else None
                         )
+                        unreadable.append((created, unreadable_until(payload)))
                         continue
                     if charge_id in seen:
                         problem = "duplicate_id"
@@ -406,16 +420,14 @@ class SyncEngine:
                     # With unreadable charges, absence cannot be concluded.
                     verified_range=None if unreadable else (from_utc, now),
                     windows=[
-                        self._window_spec(previous, unreadable_items=counts[previous]),
-                        self._window_spec(
-                            current, upto=now, unreadable_items=counts[current]
-                        ),
+                        self._window_spec(previous, unreadable=counts[previous]),
+                        self._window_spec(current, upto=now, unreadable=counts[current]),
                     ],
                     meta={META_LAST_SUCCESS: now.isoformat()},
                 )
             )
             stats.invalid += len(unreadable)
-            self._log_unreadable(counts)
+            self._log_unreadable(stats)
             self.status.last_success = now
             self.status.last_error = None
             self.status.rate_limited_until = None
@@ -896,6 +908,7 @@ class SyncEngine:
                 META_IMPORT_TO: job.to_utc.isoformat(),
                 META_IMPORT_EMPTY: 0,
                 META_IMPORT_WINDOWS: 0,
+                META_IMPORT_UNREADABLE: 0,
             }
             if total == 0:
                 meta |= {
@@ -932,7 +945,7 @@ class SyncEngine:
                 job.job_id, now, windows=[spec], mark_missing=True
             )
         )
-        self._log_unreadable({job.window_key: stats.invalid})
+        self._log_unreadable(stats)
         if job.kind == KIND_IMPORT:
             await self._advance_import(job, stats, now)
         self._notify(stats)
@@ -945,11 +958,19 @@ class SyncEngine:
         present = await self._run(
             lambda: self.archive.count_present_created_between(job.from_utc, import_to)
         )
-        empty = 0 if stats.received else int(meta.get(META_IMPORT_EMPTY, 0)) + 1
+        # Import windows do not overlap, so each unreadable charge counts once.
+        unreadable = int(meta.get(META_IMPORT_UNREADABLE, 0)) + stats.invalid
+        empty = (
+            0 if stats.received or stats.invalid else int(meta.get(META_IMPORT_EMPTY, 0)) + 1
+        )
         windows_done = int(meta.get(META_IMPORT_WINDOWS, 0)) + 1
         year, _ = parse_month(job.window_key)
-        update: dict[str, Any] = {META_IMPORT_WINDOWS: windows_done, META_IMPORT_EMPTY: empty}
-        if present >= total or year <= IMPORT_FLOOR_YEAR:
+        update: dict[str, Any] = {
+            META_IMPORT_WINDOWS: windows_done,
+            META_IMPORT_EMPTY: empty,
+            META_IMPORT_UNREADABLE: unreadable,
+        }
+        if present + unreadable >= total or year <= IMPORT_FLOOR_YEAR:
             update |= {
                 META_IMPORT_STATE: IMPORT_COMPLETE,
                 META_IMPORT_OLDEST: job.window_key,

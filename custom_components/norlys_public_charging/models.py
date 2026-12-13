@@ -15,7 +15,7 @@ import json
 import re
 from typing import Any
 
-from .billing import BillingSession, to_decimal
+from .billing import FINAL_STATE, BillingSession, to_decimal
 
 
 class InvalidChargeError(ValueError):
@@ -62,6 +62,38 @@ def parse_datetime(value: Any) -> datetime | None:
     if not PLAUSIBLE_FROM <= result < PLAUSIBLE_UNTIL:
         return None
     return result
+
+
+# For a charge without a usable id: it can still be billed in any later month.
+UNREADABLE_OPEN = "open"
+
+
+def unreadable_until(payload: Any) -> str | None:
+    """The latest time a charge without a usable id can be billed at.
+
+    Returns the time (ISO UTC) the billing model would attribute the charge
+    by (stoppedAt, or startedAt/createdAt for a completed charge without
+    one), UNREADABLE_OPEN while the charge can still stop later, or None if
+    no time is known for a completed charge.
+    """
+    if not isinstance(payload, Mapping):
+        return UNREADABLE_OPEN
+    stopped = parse_datetime(payload.get("stoppedAt"))
+    if stopped is not None:
+        return format_datetime(stopped)
+    if payload.get("state") != FINAL_STATE:
+        return UNREADABLE_OPEN
+    started = parse_datetime(payload.get("startedAt")) or parse_datetime(payload.get("createdAt"))
+    return format_datetime(started)
+
+
+def merge_unreadable_until(first: str | None, second: str | None) -> str | None:
+    """The later of two unreadable_until values (open is the latest)."""
+    if UNREADABLE_OPEN in (first, second):
+        return UNREADABLE_OPEN
+    if first is None or second is None:
+        return first or second
+    return max(first, second)  # same ISO UTC format: text order is time order
 
 
 def format_datetime(value: datetime | None) -> str | None:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 import logging
 from pathlib import Path
@@ -302,6 +302,31 @@ def test_unreadable_items_count_toward_the_page_and_reset_on_restart(archive: Ar
     assert archive.restart_job(job_id, "test", NOW, max_attempts=5)
     job = archive.get_job(job_id)
     assert job is not None and job.unreadable_items == 0
+
+
+def test_a_partial_pass_does_not_clear_the_unreadable_count(archive: Archive) -> None:
+    november = (utc(2026, 10, 31, 23), utc(2026, 11, 30, 23))
+    after = utc(2026, 12, 5, 12)
+
+    def commit(now: datetime, unreadable: int, **kwargs: object) -> int:
+        spec = WindowSpec(
+            "2026-11", *november, unreadable_items=unreadable,
+            unreadable_until="open" if unreadable else None, **kwargs,  # type: ignore[arg-type]
+        )
+        stats = archive.commit_fetched([], now, now, windows=[spec])
+        assert stats.unreadable_windows["2026-11"] == archive.windows()["2026-11"].unreadable_items
+        return stats.unreadable_windows["2026-11"]
+
+    assert commit(after, 1, fully_covered=True) == 1
+    # A delayed job that only covered November up to the evening of the 30th.
+    assert commit(after, 0, fully_covered=False, covered_to=utc(2026, 11, 30, 21)) == 1
+    assert archive.windows()["2026-11"].unreadable_until == "open"
+    # A rolling pass over the running month reaches the commit time: it decides.
+    assert commit(NOW, 0, fully_covered=False, covered_to=NOW) == 0
+    assert commit(after, 1, fully_covered=True) == 1
+    # A pass over the whole month decides as well.
+    assert commit(after, 0, fully_covered=True) == 0
+    assert archive.windows()["2026-11"].unreadable_until is None
 
 
 def test_closed_archive_raises(tmp_path: Path) -> None:

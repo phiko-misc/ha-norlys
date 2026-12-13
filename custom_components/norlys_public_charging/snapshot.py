@@ -29,6 +29,7 @@ from .billing import (
     month_of,
     terms_for_month,
 )
+from .models import UNREADABLE_OPEN, parse_datetime
 from .sync import IMPORT_COMPLETE, META_IMPORT_OLDEST, META_IMPORT_STATE, META_LAST_SUCCESS
 
 OPEN_SESSION_LOOKBACK = timedelta(days=31)
@@ -81,19 +82,43 @@ def month_sync_issues(
 
     A finished month is only complete when the createdAt windows of the month
     and the month before were both verified after they ended (sessions can
-    start in one month and stop in the next). For the same reason, a charge
-    without a usable id in either window concerns the month.
+    start in one month and stop in the next). A charge without a usable id
+    concerns every month it can be billed in: see ``unreadable_months``.
     """
     current = month_of(now, tz)
     if month > current:
         return []
     issues = _sync_completeness_issues(month, current, now, windows, meta, stale_after)
     if any(
-        (row := windows.get(key)) is not None and row.unreadable_items > 0
-        for key in (add_months(month, -1), month)
+        first <= month <= last
+        for first, last in unreadable_months(windows, tz=tz, current=current)
     ):
         issues.append(ISSUE_UNREADABLE_ITEMS)
     return issues
+
+
+def unreadable_months(
+    windows: Mapping[str, WindowRow], *, tz: ZoneInfo, current: str
+) -> list[tuple[str, str]]:
+    """Month ranges that charges without a usable id can be billed in.
+
+    For a window (creation month) M with such charges: M, the month after
+    (the stop time may be unknown), and every month up to the latest known
+    billing time, or up to the current month while one can still stop.
+    """
+    ranges: list[tuple[str, str]] = []
+    for key, row in windows.items():
+        if row.unreadable_items <= 0:
+            continue
+        last = add_months(key, 1)
+        if row.unreadable_until == UNREADABLE_OPEN:
+            last = max(last, current)
+        elif row.unreadable_until is not None and (
+            until := parse_datetime(row.unreadable_until)
+        ) is not None:
+            last = max(last, month_of(until, tz))
+        ranges.append((key, last))
+    return ranges
 
 
 def _sync_completeness_issues(

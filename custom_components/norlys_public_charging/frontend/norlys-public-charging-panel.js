@@ -122,7 +122,7 @@ const STRINGS = {
       open_sessions_pending: "Ældre, uafsluttede ladninger tjekkes stadig.",
       missing_from_api: "Mindst én ladning returneres ikke længere af API'et (bevaret lokalt).",
       unreadable_items:
-        "Monta har leveret mindst én ladning uden brugbart id i måneden eller måneden før; den kan ikke gemmes og indgår ikke i tallene.",
+        "Monta har leveret mindst én ladning uden brugbart id, som kan høre til denne måned; den kan ikke gemmes og indgår ikke i tallene.",
     },
     errors: {
       timeout: "tidsudløb",
@@ -245,7 +245,7 @@ const STRINGS = {
       open_sessions_pending: "Older unfinished sessions are still being checked.",
       missing_from_api: "At least one session is no longer returned by the API (kept locally).",
       unreadable_items:
-        "Monta returned at least one charge without a usable id in this or the previous month; it cannot be stored and is not included in the figures.",
+        "Monta returned at least one charge without a usable id that may belong to this month; it cannot be stored and is not included in the figures.",
     },
     errors: {
       timeout: "timeout",
