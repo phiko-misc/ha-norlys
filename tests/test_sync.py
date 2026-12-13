@@ -19,8 +19,10 @@ from custom_components.norlys_public_charging.archive import KIND_FULL_CHECK, Ar
 from custom_components.norlys_public_charging.billing import month_bounds_utc
 from custom_components.norlys_public_charging.ratelimit import RateLimiter
 from custom_components.norlys_public_charging.sync import (
+    ERROR_INCONSISTENT,
     IMPORT_COMPLETE,
     META_FULL_LAST,
+    META_FULL_RUN,
     META_IMPORT_STATE,
     PaginationError,
     SyncEngine,
@@ -268,7 +270,8 @@ async def test_import_restarts_window_on_duplicate_ids(env: Env) -> None:
     await env.drain()
     assert state["done"]
     assert await env.count() == 0  # the inconsistent pass was not committed
-    assert "duplicate_id" in (env.engine.status.last_background_error or "")
+    # The error names the problem, not the duplicated charge id.
+    assert env.engine.status.last_background_error == f"{ERROR_INCONSISTENT}:duplicate_id"
     env.clock.advance(seconds=31)  # restarted jobs wait briefly before the next pass
     await env.drain()
     assert await env.count() == added
@@ -448,6 +451,144 @@ async def test_open_session_errors_back_off_and_keep_the_check_schedule(env: Env
     stored = await run_blocking(env.archive.get_charge, 77)
     # Failed attempts do not advance the session's check schedule (which
     # would otherwise jump to the 14-day interval after an outage).
+    assert stored.open_checks == before.open_checks + 1
+
+
+def _corrupt_pages(env: Env, match: Any) -> dict[str, bool]:
+    """Make every page whose request parameters match inconsistent."""
+    original = env.server._charges
+    state = {"broken": True}
+
+    def broken(params: dict[str, Any]):  # type: ignore[no-untyped-def]
+        response = original(params)
+        if state["broken"] and match(params):
+            data = json.loads(response._text)
+            data["meta"]["currentPage"] += 7
+            response._text = json.dumps(data)
+        return response
+
+    env.server._charges = broken  # type: ignore[method-assign]
+    return state
+
+
+FLOOR = "2015-01-01T00:00:00Z"
+
+
+def _counter_requests(env: Env) -> int:
+    """Discovery and probe requests (one item per page from the import floor)."""
+    return sum(
+        1 for _m, path, p in env.server.requests
+        if path == "/charges" and p.get("fromDate") == FLOOR and p.get("perPage") == 1
+    )
+
+
+async def test_failed_discovery_backs_off(env: Env) -> None:
+    _history(env.server, utc(2026, 10, 1), 2, 2)
+    state = _corrupt_pages(env, lambda p: p.get("fromDate") == FLOOR)
+    await env.drain()
+    await _run_for(env, minutes=50)
+    one_job = _counter_requests(env)
+    assert one_job >= 2  # the attempts of one failed job
+    # The next job waits an hour after the failure, not 30 seconds.
+    await _run_for(env, minutes=50)
+    assert _counter_requests(env) == 2 * one_job
+    assert (await env.meta()).get(META_IMPORT_STATE) in (None, "pending")
+    state["broken"] = False
+    await _run_for(env, minutes=180, step_seconds=300)
+    assert (await env.meta())[META_IMPORT_STATE] == IMPORT_COMPLETE
+    assert await env.count() == 4
+
+
+async def test_failed_probe_backs_off(env: Env) -> None:
+    _history(env.server, utc(2026, 11, 1), 1, 2)
+    env.server.add(make_charge(500, created_at=utc(2024, 3, 3, 8), started_at=utc(2024, 3, 3, 8),
+                               stopped_at=utc(2024, 3, 3, 9)))
+    assert await env.engine._step()  # discovery
+    assert (await env.meta())[META_IMPORT_STATE] == "running"
+    # Discovery is done: from now on only the probe asks from the import floor.
+    state = _corrupt_pages(env, lambda p: p.get("fromDate") == FLOOR)
+    env.server.requests.clear()
+    await env.drain()
+    await _run_for(env, minutes=50)
+    one_job = _counter_requests(env)
+    assert one_job >= 2
+    await _run_for(env, minutes=50)
+    assert _counter_requests(env) == 2 * one_job
+    state["broken"] = False
+    await _run_for(env, minutes=180, step_seconds=300)
+    assert (await env.meta())[META_IMPORT_STATE] == IMPORT_COMPLETE
+    assert await env.count() == 3  # the older session behind 12 empty months
+
+
+@pytest.mark.parametrize("month", ["2026-09", "2026-10"])
+async def test_skipped_import_month_is_cleared_once_repaired(env: Env, month: str) -> None:
+    _history(env.server, utc(2026, 8, 1), 4, 3)
+    state = _break_window(env, month)
+    await env.drain()
+    await _run_for(env, minutes=260)
+    assert (await env.meta())["import_skipped_windows"] == [month]
+    # The server is consistent again. Gap repair (after its cooldown) reads
+    # older months; the previous month is read by the rolling sync.
+    state["broken"] = False
+    await env.engine.async_rolling_sync()
+    for _ in range(2):
+        env.clock.advance(hours=25)
+        await env.drain()
+    windows = await run_blocking(env.archive.windows)
+    assert windows[month].verified_closed
+    assert await env.count() == 12
+    # Once read, the month is no longer reported as skipped.
+    assert (await env.engine.async_progress()).import_skipped_windows == ()
+    assert "import_skipped_windows" not in await env.meta()
+
+
+async def test_cleanup_keeps_the_jobs_of_a_running_full_check(env: Env) -> None:
+    await env.drain()
+    start = env.clock()
+    for run_id, month in (("old-run", "2026-08"), ("running", "2026-09")):
+        job_id = await run_blocking(
+            lambda run_id=run_id, month=month: env.archive.create_job(
+                KIND_FULL_CHECK, start, window_key=month, run_id=run_id
+            )
+        )
+        await run_blocking(
+            lambda job_id=job_id: env.archive.finish_job(job_id, start, status="failed")
+        )
+    await run_blocking(env.archive.set_meta, {META_FULL_RUN: "running"})
+    # E.g. Home Assistant was off for a long time during the run.
+    env.clock.advance(days=40)
+    await env.engine._cleanup(env.clock())
+    assert await run_blocking(env.archive.failed_jobs_in_run, "running") == ["2026-09"]
+    assert await run_blocking(env.archive.failed_jobs_in_run, "old-run") == []
+
+
+async def test_open_session_429_and_403_keep_the_check_schedule(env: Env) -> None:
+    created = utc(2026, 7, 10, 8)
+    env.server.add(make_charge(77, created_at=created, started_at=created, stopped_at=None,
+                               kwh="3.1", price=None, state="charging"))
+    await env.drain()
+    before = await run_blocking(env.archive.get_charge, 77)
+    env.clock.advance(hours=2)
+    env.server.inject("/charges/77", status=429, body={"message": "slow"},
+                      headers={"Retry-After": "120"})
+    env.server.inject("/charges/77", status=403, body={"errorCode": "ACCESS_FORBIDDEN"})
+    await env.drain()  # 429
+    stored = await run_blocking(env.archive.get_charge, 77)
+    assert stored.open_checks == before.open_checks
+    env.clock.advance(seconds=121)
+    await env.drain()  # 403: an API error for this one session, not a login problem
+    stored = await run_blocking(env.archive.get_charge, 77)
+    assert stored.open_checks == before.open_checks
+    assert env.auth_failures == 0
+    assert not env.engine.status.auth_failed
+    env.server.requests.clear()
+    env.clock.advance(minutes=20)
+    await env.drain()
+    assert env.server.count("/charges/77") == 0  # backing off
+    env.clock.advance(minutes=15)
+    await env.drain()
+    assert env.server.count("/charges/77") == 1
+    stored = await run_blocking(env.archive.get_charge, 77)
     assert stored.open_checks == before.open_checks + 1
 
 

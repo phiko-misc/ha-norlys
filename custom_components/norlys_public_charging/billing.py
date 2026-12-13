@@ -32,10 +32,15 @@ CURRENCY_DKK: Final = "DKK"
 ORE: Final = Decimal("0.01")
 ZERO: Final = Decimal(0)
 
-# Strict: no surrounding whitespace or trailing newline (``$`` would accept
-# "2026-11\n"), and only years that can occur in a Monta archive, so date
-# arithmetic on the parsed value can never overflow.
+# Months a user (options, panel, export) can name. Strict: no surrounding
+# whitespace or trailing newline (``$`` would accept "2026-11\n").
 MONTH_RE: Final = re.compile(r"^(20\d{2})-(0[1-9]|1[0-2])\Z")
+MIN_MONTH: Final = "2000-01"
+# Month keys used internally (e.g. the month after 2099-12, or the month
+# before 2000-01). The year range keeps date arithmetic inside datetime.
+_MONTH_KEY_RE: Final = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])\Z")
+_MIN_KEY_YEAR: Final = 1000
+_MAX_KEY_YEAR: Final = 9998
 
 # Monta documents the states reserved, starting, charging, stopping, paused,
 # scheduled, stopped and completed. Only "completed" is treated as final.
@@ -116,26 +121,22 @@ def round_money(value: Decimal) -> Decimal:
 
 
 def parse_month(value: str) -> tuple[int, int]:
-    """Parse ``YYYY-MM`` and return (year, month). Raises ValueError.
+    """Parse a ``YYYY-MM`` month key and return (year, month). Raises ValueError.
 
     The value is not stripped: callers normalise user input first, so a
-    validated month can be used unchanged as a key.
+    validated month can be used unchanged as a key. User input is checked
+    with :func:`is_valid_month` (years 2000-2099); internal keys may lie
+    outside that range.
     """
-    match = MONTH_RE.match(value) if isinstance(value, str) else None
-    if not match:
+    match = _MONTH_KEY_RE.match(value) if isinstance(value, str) else None
+    if not match or not _MIN_KEY_YEAR <= int(match.group(1)) <= _MAX_KEY_YEAR:
         raise ValueError(f"Invalid month: {value!r}")
     return int(match.group(1)), int(match.group(2))
 
 
 def is_valid_month(value: object) -> bool:
-    """Return True if value is a ``YYYY-MM`` string."""
-    if not isinstance(value, str):
-        return False
-    try:
-        parse_month(value)
-    except ValueError:
-        return False
-    return True
+    """Return True if value is a ``YYYY-MM`` string a user may enter (2000-2099)."""
+    return isinstance(value, str) and MONTH_RE.match(value) is not None
 
 
 def month_key(year: int, month: int) -> str:

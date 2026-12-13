@@ -252,3 +252,26 @@ async def test_csv_export_refuses_non_admin_and_bad_input(
     assert await hass.config_entries.async_unload(loaded.entry_id)
     response = await admin.get(f"/api/{DOMAIN}/export/{loaded.entry_id}?month=2026-11")
     assert response.status == 404
+
+
+async def test_months_at_the_edges_of_the_accepted_range(
+    hass: HomeAssistant, loaded: MockConfigEntry, hass_ws_client: WebSocketGenerator,
+    hass_client: ClientSessionGenerator,
+) -> None:
+    client = await hass_ws_client(hass)
+    admin = await hass_client()
+    for month in ("2000-01", "2099-12"):
+        result = await _call(
+            client, type=f"{DOMAIN}/sessions", entry_id=loaded.entry_id, month=month
+        )
+        assert result["success"], result
+        assert result["result"]["total_sessions"] == 0
+        response = await admin.get(f"/api/{DOMAIN}/export/{loaded.entry_id}?month={month}")
+        assert response.status == 200
+    first = (await _call(
+        client, type=f"{DOMAIN}/sessions", entry_id=loaded.entry_id, month="2000-01"
+    ))["result"]
+    assert first["previous_month"] is None  # nothing before 2000 can be opened
+    result = await _call(client, type=f"{DOMAIN}/sessions", entry_id=loaded.entry_id, month="2100-01")
+    assert not result["success"]
+    assert await hass.config_entries.async_unload(loaded.entry_id)

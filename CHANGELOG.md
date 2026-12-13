@@ -21,3 +21,19 @@ Første version.
 - Historikpanel i sidebaren, sikker CSV-eksport og langtidsstatistik.
 - Diagnostik uden hemmeligheder, tokens, konto-id'er eller ladesteder; backup-understøttelse.
 - Offline tests og GitHub Actions (HACS, hassfest, pytest).
+
+### Robusthed (gennemgået før første udgivelse)
+
+- En backup, der begynder midt i opstarten, kan ikke længere få arkivet åbnet eller skrevet;
+  opstarten prøves igen bagefter. Et backup-flag, hvis afslutning aldrig meldes, udløber efter
+  30 minutter.
+- Låst arkiv, fuld disk og I/O-fejl ved åbning giver automatisk genforsøg i stedet for fejl.
+- Mislykkede import-, opdagelses- og probe-job venter 1, 2, 4 … højst 24 timer; en måned, der
+  ikke kan læses, springes over og fjernes fra listen, når den senere er læst.
+- En fuld kontrol med ulæselige måneder registreres ikke som gennemført; dens job slettes ikke,
+  mens den kører.
+- Knappen og tjenesten til fuld kontrol er kun for administratorer og automatiseringer.
+- Månedsinput accepterer årene 2000–2099; tidsstempler uden for UTC-området regnes som ukendte,
+  og ladninger før år 2000 forlænger ikke månedslisten.
+- Datakvalitetsproblemer gør en måned mindst *Foreløbig*; ukendt status regnes som ikke afsluttet.
+- CSV-felter neutraliseres også mod formler inde i feltet.

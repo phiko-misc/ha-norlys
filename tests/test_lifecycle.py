@@ -3,29 +3,41 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
+import time
 from typing import Any
 from unittest.mock import patch
 
+from homeassistant.auth.const import GROUP_ID_USER
 from homeassistant.auth.models import User
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import Unauthorized
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
 
-from custom_components.norlys_public_charging import client_fingerprint, token_store
+from custom_components.norlys_public_charging import (
+    DATA_BACKUP_ACTIVE,
+    DATA_SETUP_ARCHIVES,
+    archive_path,
+    client_fingerprint,
+    token_store,
+)
+from custom_components.norlys_public_charging.api import MontaClient
+from custom_components.norlys_public_charging.archive import FREEZE_MAX_SECONDS, Archive
 from custom_components.norlys_public_charging.backup import (
     async_post_backup,
     async_pre_backup,
 )
 from custom_components.norlys_public_charging.const import (
     ATTR_CONFIG_ENTRY_ID,
+    CONF_SCAN_INTERVAL_MINUTES,
     DOMAIN,
     SERVICE_REQUEST_FULL_CHECK,
 )
 
-from .common import set_surcharge, setup_entry, wait_for_import
+from .common import entity_id, set_surcharge, setup_entry, wait_for_import
 from .fake_monta import CLIENT_ID, USER_ID, FakeMonta
 
 pytestmark = pytest.mark.usefixtures("copenhagen")
@@ -171,20 +183,180 @@ async def test_tokens_of_replaced_credentials_are_not_reused(
     assert runtime.client.tokens is not None
     assert runtime.client.tokens.access_token != "old"
     assert mock_session.count("/auth/token") == 1
+    assert "old" not in mock_session.bearers  # never even tried
     assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+async def _regular_user(hass: HomeAssistant) -> User:
+    """A normal (non-admin) user: may control every entity, but is no admin."""
+    group = await hass.auth.async_get_group(GROUP_ID_USER)
+    return MockUser(groups=[group]).add_to_hass(hass)
 
 
 async def test_full_check_service_is_for_administrators(
     hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta,
-    fast_limiter: None, hass_read_only_user: User,
+    fast_limiter: None,
 ) -> None:
     await setup_entry(hass, config_entry)
+    user = await _regular_user(hass)
+    assert not user.is_admin
     with pytest.raises(Unauthorized):
         await hass.services.async_call(
             DOMAIN,
             SERVICE_REQUEST_FULL_CHECK,
             {ATTR_CONFIG_ENTRY_ID: config_entry.entry_id},
             blocking=True,
-            context=Context(user_id=hass_read_only_user.id),
+            context=Context(user_id=user.id),
         )
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+async def test_full_check_button_is_for_administrators(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta,
+    fast_limiter: None, hass_admin_user: User,
+) -> None:
+    runtime = await setup_entry(hass, config_entry)
+    await wait_for_import(hass, runtime)
+    button = entity_id(hass, "button", config_entry, "request_full_check")
+    user = await _regular_user(hass)
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            "button", "press", {"entity_id": button}, blocking=True,
+            context=Context(user_id=user.id),
+        )
+    assert not (await runtime.engine.async_progress()).full_check_requested
+    await hass.services.async_call(
+        "button", "press", {"entity_id": button}, blocking=True,
+        context=Context(user_id=hass_admin_user.id),
+    )
+    assert (await runtime.engine.async_progress()).full_check_requested
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+async def test_backup_that_starts_while_setup_waits_for_monta(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta,
+    fast_limiter: None,
+) -> None:
+    config_entry.add_to_hass(hass)
+    gate = asyncio.Event()
+    entered = asyncio.Event()
+    original = MontaClient.async_get_user_id
+
+    async def slow_login(self: MontaClient) -> int:
+        entered.set()
+        await gate.wait()
+        return await original(self)
+
+    path = archive_path(hass, config_entry.unique_id)
+    with patch.object(MontaClient, "async_get_user_id", slow_login):
+        setup = hass.async_create_task(hass.config_entries.async_setup(config_entry.entry_id))
+        await asyncio.wait_for(entered.wait(), 5)
+        await async_pre_backup(hass)  # Home Assistant starts a backup now
+        gate.set()
+        await setup
+        await hass.async_block_till_done()
+    # The archive was neither created nor written while it was being copied.
+    assert config_entry.state is ConfigEntryState.SETUP_RETRY
+    assert not path.exists()
+    await async_post_backup(hass)
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert config_entry.state is ConfigEntryState.LOADED
+    assert not hass.data.get(DATA_SETUP_ARCHIVES)
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+@pytest.mark.parametrize("moment", ["before_open", "after_open"])
+async def test_backup_that_starts_while_the_archive_is_opened(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta,
+    fast_limiter: None, moment: str,
+) -> None:
+    runtime = await setup_entry(hass, config_entry)
+    await wait_for_import(hass, runtime)
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    path = archive_path(hass, config_entry.unique_id)
+    original = Archive.open
+    seen: dict[str, Any] = {}
+
+    def open_during_backup(self: Archive) -> None:
+        # Runs in the executor: the backup starts in the event loop meanwhile.
+        if moment == "after_open":
+            original(self)
+        seen["registered"] = self in hass.data.get(DATA_SETUP_ARCHIVES, ())
+        asyncio.run_coroutine_threadsafe(async_pre_backup(hass), hass.loop).result(5)
+        seen["mtime"] = path.stat().st_mtime_ns
+        if moment == "before_open":
+            original(self)
+
+    with patch.object(Archive, "open", open_during_backup):
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+    assert seen["registered"]  # the backup platform could pause this archive
+    assert config_entry.state is ConfigEntryState.SETUP_RETRY
+    assert path.stat().st_mtime_ns == seen["mtime"]  # untouched during the backup
+    await async_post_backup(hass)
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert config_entry.state is ConfigEntryState.LOADED
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+async def test_unreported_backup_end_does_not_block_setup_forever(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta,
+    fast_limiter: None, caplog: pytest.LogCaptureFixture,
+) -> None:
+    config_entry.add_to_hass(hass)
+    hass.data[DATA_BACKUP_ACTIVE] = time.monotonic()
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert config_entry.state is ConfigEntryState.SETUP_RETRY
+    # post_backup never came (e.g. the backup crashed).
+    hass.data[DATA_BACKUP_ACTIVE] = time.monotonic() - FREEZE_MAX_SECONDS - 1
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert config_entry.state is ConfigEntryState.LOADED
+    assert DATA_BACKUP_ACTIVE not in hass.data
+    assert "end of a backup was not reported" in caplog.text
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+async def test_unload_during_a_refresh_logs_no_error(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta,
+    fast_limiter: None, caplog: pytest.LogCaptureFixture,
+) -> None:
+    runtime = await setup_entry(hass, config_entry)
+    await wait_for_import(hass, runtime)
+    gate = asyncio.Event()
+
+    async def exhausted_budget() -> None:
+        await gate.wait()
+
+    runtime.limiter.acquire = exhausted_budget  # type: ignore[method-assign]
+    caplog.clear()
+    refresh = asyncio.ensure_future(runtime.coordinator.async_refresh())
+    await asyncio.sleep(0.05)
+    assert await asyncio.wait_for(hass.config_entries.async_unload(config_entry.entry_id), 5)
+    await asyncio.wait_for(refresh, 5)
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert errors == []
+
+
+async def test_new_scan_interval_applies_to_the_next_poll(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta,
+    fast_limiter: None,
+) -> None:
+    runtime = await setup_entry(hass, config_entry)
+    coordinator = runtime.coordinator
+
+    def next_poll_in() -> float:
+        handle = coordinator._unsub_refresh.__self__  # type: ignore[union-attr]
+        return handle.when() - hass.loop.time()
+
+    assert next_poll_in() < 16 * 60
+    hass.config_entries.async_update_entry(
+        config_entry, options={**config_entry.options, CONF_SCAN_INTERVAL_MINUTES: 120}
+    )
+    await hass.async_block_till_done()
+    # (the coordinator adds a sub-second offset of its own)
+    assert 119 * 60 < next_poll_in() <= 120 * 60 + 1
     assert await hass.config_entries.async_unload(config_entry.entry_id)

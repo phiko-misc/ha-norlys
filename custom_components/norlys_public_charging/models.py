@@ -42,12 +42,13 @@ def parse_datetime(value: Any) -> datetime | None:
         text = text[:-1] + "+00:00"
     try:
         result = datetime.fromisoformat(text)
-    except ValueError:
+        if result.tzinfo is None:
+            # Monta documents UTC timestamps; treat naive values as UTC.
+            result = result.replace(tzinfo=UTC)
+        return result.astimezone(UTC)
+    except (ValueError, OverflowError):
+        # e.g. "0001-01-01T00:00:00+01:00" cannot be expressed in UTC.
         return None
-    if result.tzinfo is None:
-        # Monta documents UTC timestamps; treat naive values as UTC.
-        result = result.replace(tzinfo=UTC)
-    return result.astimezone(UTC)
 
 
 def format_datetime(value: datetime | None) -> str | None:

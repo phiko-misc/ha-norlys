@@ -117,7 +117,7 @@ ladning (`GET /charges?page=0&perPage=1`).
 |---|---|
 | Ugyldige oplysninger | Monta afviste Client ID/secret. |
 | Mangler adgang (scope) | Applikationen mangler scopet `charge-transactions`. |
-| For mange forespørgsler | Monta svarede 429. Vent et minut, og prøv igen. |
+| For mange forespørgsler | Monta svarede 429, eller kontoen holder stadig en pause efter et 429-svar (så sendes intet). Vent et minut, og prøv igen. |
 | Kan ikke forbinde | Netværksfejl eller fejl hos Monta (5xx). |
 
 Kontoen identificeres ved en nøgle, der er afledt af Monta-bruger-id'et (en SHA-256-værdi). Nøglen
@@ -131,7 +131,7 @@ ved at afprøve mulige værdier. Samme Monta-konto kan ikke tilføjes to gange.
 | Abonnementets navn | Oplad Ude 15 | Kun til visning. |
 | Inkluderede kWh pr. kalendermåned | 250 | Decimalkomma eller -punktum. |
 | Abonnementspris pr. måned (kr.) | 499 | Startværdi; kan ændres fra en given måned. |
-| Gælder fra måned | indeværende måned | Hele kalendermåneder (`ÅÅÅÅ-MM`). |
+| Gælder fra måned | indeværende måned | Hele kalendermåneder (`ÅÅÅÅ-MM`, årene 2000–2099, uden mellemrum). |
 | Al offentlig opladning på kontoen er omfattet | fra | Uden bekræftelsen beregnes ingen pakke- eller merudgift (status *Ubestemt*). |
 
 Findes der allerede et arkiv for samme Monta-konto (fx efter at integrationen blev fjernet og
@@ -154,7 +154,9 @@ igen med den nye konto. Den får sit eget arkiv, og den gamle historik bevares a
 
 **Indstillinger → Enheder og tjenester → Norlys Opladning → Konfigurér** har fire punkter.
 Ændringer træder i kraft uden genindlæsning, og alle ændringer af vilkår, energitillæg,
-gebyrer og dækning logges i arkivet.
+gebyrer og dækning logges i arkivet. Måneder angives som `ÅÅÅÅ-MM` i årene 2000–2099.
+Ændres opdateringsintervallet, synkroniseres der straks én gang, så næste hentning følger det
+nye interval.
 
 1. **Abonnementsvilkår fra en måned:** Nye vilkår gælder fra en hel kalendermåned. Tidligere
    perioder bevares, så afsluttede måneder ikke omskrives i det stille. Vilkår for en måned,
@@ -195,7 +197,7 @@ andet er nævnt. Ukendte værdier vises som *ukendt*, aldrig som 0.
 | Beregningsstatus | *Fuldstændig*, *Foreløbig*, *Ubestemt* eller *Ikke konfigureret*; attributten `issues` angiver årsagen. |
 | Seneste ladning | Stoptidspunkt for den seneste ladning. |
 | Seneste vellykkede synkronisering, Historikimport, Forældede data | Diagnostik. |
-| Knappen Anmod om fuld kontrol | Starter en fuld kontrol af arkivet. Det gør tjenesten `norlys_public_charging.request_full_check` også (kun for administratorer). Kører en fuld kontrol allerede, dækker den anmodningen. |
+| Knappen Anmod om fuld kontrol | Starter en fuld kontrol af arkivet. Det gør tjenesten `norlys_public_charging.request_full_check` også. Begge kan kun bruges af administratorer og automatiseringer. Kører en fuld kontrol allerede, sættes der ingen ny i kø; knappen og tjenesten skriver kun en INFO-linje i loggen, mens panelet viser *kører allerede*. |
 
 ## Historikpanel og CSV-eksport
 
@@ -204,7 +206,11 @@ over Home Assistants godkendte WebSocket-forbindelse; hvert svar indeholder høj
 eller 50 ladninger.
 
 - **Oversigt:** den aktuelle måned, synkroniseringsstatus og en månedstabel (12 pr. side).
+  Advarsler viser måneder, som den fulde kontrol ikke kunne læse (med tidspunkt for næste
+  forsøg), og måneder, som importen sprang over.
 - **Måned:** månedsvælger, forrige/næste, beregningen for måneden og ladningerne (50 pr. side).
+  Månedslisten begynder ved den ældste ladning; tidsstempler før år 2000 regnes som
+  usandsynlige og forlænger ikke listen.
   Hver ladning viser fordelingen (Pakke, Delt, Overforbrug, 0 kWh, Ubestemt).
 - **Pakkedækning pr. ladning:** *Automatisk*, *Omfattet* eller *Ikke omfattet*. Brug *Ikke
   omfattet* til ladninger, som abonnementet ikke dækker, fx på andre operatørers ladere. De
@@ -223,8 +229,10 @@ decimalkomma og BOM):
   administratorrettigheder.
 - Filen dannes i hukommelsen og sendes med `Cache-Control: no-store`. Der skrives intet til
   `www/` eller andre steder på disken.
-- Fritekst, der kunne tolkes som en regnearksformel (starter med `=`, `+`, `-` eller `@`),
-  får en apostrof foran.
+- Fritekst, der kunne tolkes som en regnearksformel, får en apostrof foran: når den starter
+  med `=`, `+`, `-`, `@`, tabulator eller linjeskift (også efter indledende mellemrum), og når
+  et af tegnene `=`, `+`, `-`, `@` følger efter `,`, `;`, tabulator eller linjeskift inde i
+  feltet.
 - Filen indeholder ingen ladestander- eller adresseoplysninger.
 
 ## Langtidsstatistik
@@ -253,22 +261,27 @@ eller ændringsmarkører.
   uoverensstemmelse hentes måneden igen senere. Lykkes det ikke efter fem forsøg, ventes der
   1, 2, 4 … højst 24 timer, før måneden prøves igen. Efter tre mislykkede job går importen videre
   til ældre måneder; måneden forbliver ubekræftet, ses i attributten `import_skipped_months`
-  og prøves igen af hulreparationen.
+  og prøves igen af hulreparationen (forrige måned af den løbende synkronisering). Når måneden
+  er læst, forsvinder den fra listen.
 - **Dubletter og rettelser:** Ladninger identificeres ved `id`; den nyeste `updatedAt` vinder,
   og tidligere versioner gemmes som revisioner.
 - **Ikke-afsluttede ladninger:** Ladninger ældre end vinduet kontrolleres enkeltvis med
   `GET /charges/{id}` i begrænsede baggrundsjob. Fejler en kontrol, ventes der 30 min, 1 t,
-  2 t … højst 24 t, og kontrolplanen for ladningen rykkes ikke frem.
+  2 t … højst 24 t, og kontrolplanen for ladningen rykkes ikke frem. Et 403-svar for en enkelt
+  ladning behandles som en API-fejl og starter ikke genautentificering.
 - **Fuld kontrol:** Hver 30. dag (eller når du beder om det) gennemgås hele historikken igen,
   én måned ad gangen. Kan en måned ikke læses konsistent, registreres kontrollen **ikke** som
   gennemført: måneden vises i `full_check_failed_months`, og kontrollen gentages efter 1, 2, 4 …
-  dage. Afsluttede job slettes efter 30 dage.
+  dage, dog højst det indstillede interval. Tidspunktet står i attributten `full_check_retry_at`.
+  Afsluttede job slettes efter 30 dage, undtagen job fra en fuld kontrol, der stadig kører.
 - **Forsvinder en ladning fra API'et,** slettes den ikke. Den markeres som "ikke længere i API",
   og måneden vises som begrænset.
 - **Forespørgselsbudget:** Integrationen sender højst 3 forespørgsler pr. minut (Montas
   dokumenterede grænse er 10). Ved 429 respekteres `Retry-After`, uden aktiv ventesløjfe.
   Budgettet og en pause gælder pr. Monta-konto og bevares ved genindlæsning; under en pause
-  viser opdateringen arkivets data uden at sende noget, og genautentificering venter også.
+  viser opdateringen arkivets data uden at sende noget, og genautentificering venter også
+  (formularen viser *For mange forespørgsler* uden at sende noget). Skal integrationen logge
+  ind under en pause (ingen gemte tokens), prøver Home Assistant opsætningen igen senere.
 - **Netværksfejl:** Ingen genautentificering, intet nulstilles, og historikken bevares.
   *Forældede data* slår til efter 3 timer uden vellykket synkronisering.
 - **Afvist login:** Start af genautentificeringsforløb (se ovenfor). Baggrundsjobbene holder
@@ -307,6 +320,8 @@ offentliggjort): 29 ladninger, heraf 23 med energi og 6 med 0 kWh, i alt 482,72 
 - Pakken gælder efter Norlys' vilkår; integrationen kan ikke selv se, om en ladning er omfattet.
   Marker undtagelser som *Ikke omfattet* i panelet.
 - Andre Monta-konti beregnes kun, når du udtrykkeligt bekræfter, at opladningen er omfattet.
+  Ladninger markeret *Ikke omfattet* (antal, kWh og pris) vises også, når der ikke er vilkår,
+  eller dækningen ikke er bekræftet.
 - Der er **ingen pro rata-regel**, hverken ved opstart eller pakkeskift midt i en måned.
 - **Manglende oplysninger bliver aldrig til 0.** Ukendt energi gør de efterfølgende fordelinger
   ubestemte, og en ufuldstændig synkronisering gør måneden *Foreløbig* eller *Ubestemt*.
@@ -334,8 +349,12 @@ ikke af en ældre version; integrationen fejler i så fald synligt i stedet for 
   `custom_components` og `www`.
 - **Backup:** Arkivet ligger i konfigurationsmappen og kommer derfor med i Home Assistants
   almindelige backups. Mens en backup tages, holder integrationen skrivninger tilbage, så
-  filen er konsistent. En integration, der startes under en backup, venter, til den er færdig.
-  Unload venter ikke på backuppen; en tilbageholdt skrivning annulleres helt, aldrig halvt.
+  filen er konsistent. En integration, der startes under en backup, venter, til den er færdig;
+  det gælder også, når backuppen begynder midt i opstarten. Meldes afslutningen af en backup
+  aldrig, genoptages skrivninger og opstart efter 30 minutter. Unload venter ikke på backuppen;
+  en tilbageholdt skrivning annulleres helt, aldrig halvt.
+- **Låst arkiv:** Er arkivfilen låst, disken fuld, eller sker der en I/O-fejl ved åbning, prøver
+  Home Assistant opsætningen igen automatisk. En ulæselig fil giver en synlig fejl.
 - **Gendannelse:** Gendan en Home Assistant-backup som normalt. Alternativt: stop Home
   Assistant, kopiér arkivfilen tilbage til `<config>/norlys_public_charging/`, og start igen.
   Filen skal høre til samme Monta-konto; en fil fra en anden konto afvises.
@@ -387,6 +406,7 @@ logger:
 | Beregningsstatus *Ubestemt* | Energitillæg for måneden mangler, dækning er ikke bekræftet, eller en ladning mangler energi. Se `issues`. |
 | Genautentificering kræves | Client secret er fornyet eller applikationen slettet hos Monta. |
 | *Historikimport* står længe på *I gang* | Det er normalt ved lang historik; importen kører højst 3 forespørgsler pr. minut. |
+| Integrationen står på *Prøver igen* | En backup er i gang, arkivfilen er låst, disken er fuld, eller Monta har bedt om en pause (429). Home Assistant prøver selv igen. |
 
 ## Privatliv og sikkerhed
 
@@ -394,7 +414,8 @@ logger:
 - Arkivet indeholder dine ladninger, som Monta leverer dem, inklusive felter om ladestander.
   Det ligger kun lokalt og i dine backups. Behandl backups som private.
 - Panel, CSV, sensorattributter og diagnostik viser ingen ladestander- eller adresseoplysninger.
-- Panelet, WebSocket-kommandoerne, tjenesten og CSV-eksporten er kun for administratorer.
+- Panelet, WebSocket-kommandoerne, tjenesten, knappen til fuld kontrol og CSV-eksporten er kun
+  for administratorer (knap og tjeneste også for automatiseringer).
 - CSV-felter med fritekst neutraliseres mod regnearksformler, også efter `,`, `;`, tabulator og
   linjeskift, så filen er sikker uanset hvilket skilletegn regnearket bruger.
 - Kontonøglen i enheds-, entitets- og statistik-id'er er et pseudonym, ikke en hemmelighed

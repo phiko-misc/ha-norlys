@@ -94,6 +94,10 @@ class ArchiveVersionError(ArchiveError):
     """The archive was written by a newer version of the integration."""
 
 
+class ArchiveFrozenError(ArchiveError):
+    """The archive cannot be opened while a backup pauses writes."""
+
+
 class ArchiveAccountMismatchError(ArchiveError):
     """The archive file belongs to another account."""
 
@@ -492,6 +496,9 @@ class Archive:
         with self._lock:
             if self._conn is not None:
                 return
+            if not self._writes_allowed.is_set():
+                # Opening can create or migrate the file: not during a backup.
+                raise ArchiveFrozenError("Archive writes are paused for a backup")
             self.path.parent.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(
                 self.path, timeout=30, check_same_thread=False, isolation_level=None
@@ -1003,14 +1010,21 @@ class Archive:
         ).fetchone()[0]
 
     @_reader
-    def stopped_span(self) -> tuple[datetime | None, datetime | None]:
-        """Earliest and latest attribution timestamp of finished charges."""
+    def stopped_span(
+        self, not_before: datetime | None = None
+    ) -> tuple[datetime | None, datetime | None]:
+        """Earliest and latest attribution timestamp of finished charges.
+
+        Timestamps before ``not_before`` (implausible values) are ignored.
+        """
         assert self._conn is not None
+        floor = not_before.timestamp() if not_before is not None else None
         row = self._conn.execute(
             "SELECT MIN(t), MAX(t) FROM (SELECT stopped_ts AS t FROM charges "
             "WHERE stopped_ts IS NOT NULL UNION ALL SELECT COALESCE(started_ts, created_ts) "
-            "FROM charges WHERE stopped_ts IS NULL AND state = ?)",
-            (FINAL_STATE,),
+            "FROM charges WHERE stopped_ts IS NULL AND state = ?) "
+            "WHERE ? IS NULL OR t >= ?",
+            (FINAL_STATE, floor, floor),
         ).fetchone()
         def to_dt(value: float | None) -> datetime | None:
             return datetime.fromtimestamp(value, UTC) if value is not None else None
@@ -1416,12 +1430,17 @@ class Archive:
         return stats
 
     @_writer
-    def cleanup_jobs(self, older_than: datetime) -> int:
-        """Delete finished jobs older than a timestamp."""
+    def cleanup_jobs(self, older_than: datetime, *, keep_run_id: str | None = None) -> int:
+        """Delete finished jobs older than a timestamp.
+
+        Jobs of the run ``keep_run_id`` (a full check still in progress) are
+        kept: the run's result is read from them when it ends.
+        """
         with self._tx() as conn:
             cur = conn.execute(
-                "DELETE FROM jobs WHERE status IN (?, ?) AND updated_at < ?",
-                (JOB_DONE, JOB_FAILED, _iso(older_than)),
+                "DELETE FROM jobs WHERE status IN (?, ?) AND updated_at < ? "
+                "AND (run_id IS NULL OR run_id IS NOT ?)",
+                (JOB_DONE, JOB_FAILED, _iso(older_than), keep_run_id),
             )
             return cur.rowcount
 

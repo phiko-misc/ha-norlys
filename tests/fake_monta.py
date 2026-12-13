@@ -150,6 +150,8 @@ class FakeMonta:
     include_user_id_in_token: bool = True
     charges: dict[int, dict[str, Any]] = field(default_factory=dict)
     requests: list[tuple[str, str, dict[str, Any]]] = field(default_factory=list)
+    # Bearer tokens sent with requests, in order (to check which were reused).
+    bearers: list[str] = field(default_factory=list)
     injected: list[Injected] = field(default_factory=list)
     before_page: Callable[[dict[str, Any]], None] | None = None
     access_tokens: dict[str, datetime] = field(default_factory=dict)
@@ -195,6 +197,8 @@ class FakeMonta:
                headers: dict[str, str]) -> FakeResponse:
         path = urlparse(url).path.removeprefix("/api/v1")
         self.requests.append((method, path, dict(params)))
+        if "Authorization" in headers:
+            self.bearers.append(headers["Authorization"].removeprefix("Bearer "))
         for index, item in enumerate(self.injected):
             if path.startswith(item.path_prefix):
                 del self.injected[index]

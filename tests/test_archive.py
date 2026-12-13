@@ -15,12 +15,14 @@ from custom_components.norlys_public_charging.archive import (
     Archive,
     ArchiveAccountMismatchError,
     ArchiveClosedError,
+    ArchiveFrozenError,
     ArchiveVersionError,
     WindowSpec,
 )
+from custom_components.norlys_public_charging.history import available_months, export_csv
 
 from .fake_monta import make_charge
-from .helpers import utc
+from .helpers import CPH, utc
 
 NOW = utc(2026, 11, 20, 12)
 
@@ -304,3 +306,30 @@ def test_hourly_totals_skip_unknown_energy(archive: Archive) -> None:
     assert totals[0][1:] == (Decimal(15), Decimal(45))
     assert len(totals) == 2
     assert totals[1][1:] == (Decimal(2), Decimal(0))
+
+
+def test_archive_is_not_opened_while_writes_are_paused(tmp_path: Path) -> None:
+    arc = Archive(tmp_path / "archive_frozen.sqlite3", "acct1")
+    arc.freeze_writes()  # a backup started before the archive was opened
+    with pytest.raises(ArchiveFrozenError):
+        arc.open()
+    assert not (tmp_path / "archive_frozen.sqlite3").exists()
+    arc.thaw_writes()
+    arc.open()
+    assert arc.is_open
+    arc.close()
+
+
+def test_implausible_stop_times_do_not_break_the_month_list(archive: Archive) -> None:
+    old = _charge(2, created_at=utc(1999, 6, 1, 8), started_at=utc(1999, 6, 1, 8),
+                  stopped_at=utc(1999, 6, 1, 9), updated_at=utc(1999, 6, 1, 9))
+    sentinel = _charge(3)
+    sentinel["stoppedAt"] = "0001-01-01T00:00:00+01:00"
+    archive.commit_fetched([_charge(1), old, sentinel], NOW, NOW)
+    assert archive.counts()["total"] == 3
+    # The list starts at the oldest plausible session, not in 1999 or year 1.
+    assert available_months(archive, CPH, NOW) == ["2026-11"]
+    _name, data = export_csv(
+        archive, tz=CPH, now=NOW, stale_after=timedelta(hours=6), month=None, dialect="standard"
+    )
+    assert data.decode().count("\r\n") >= 2

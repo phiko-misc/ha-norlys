@@ -488,7 +488,10 @@ class SyncEngine:
         if self._last_cleanup is not None and now - self._last_cleanup < CLEANUP_INTERVAL:
             return
         self._last_cleanup = now
-        removed = await self._run(lambda: self.archive.cleanup_jobs(now - JOB_RETENTION))
+        running = await self._run(lambda: self.archive.get_meta(META_FULL_RUN))
+        removed = await self._run(
+            lambda: self.archive.cleanup_jobs(now - JOB_RETENTION, keep_run_id=running)
+        )
         if removed:
             _LOGGER.debug("Removed %d finished background job(s)", removed)
 
@@ -565,6 +568,18 @@ class SyncEngine:
         oldest = meta.get(META_IMPORT_OLDEST) or current
         windows = await self._run(self.archive.windows)
         active = await self._run(self.archive.active_jobs)
+        skipped = [str(month) for month in meta.get(META_IMPORT_SKIPPED) or []]
+        unverified = [
+            month
+            for month in skipped
+            if (row := windows.get(month)) is None or not row.verified_closed
+        ]
+        if unverified != skipped:
+            # Gap repair (or the rolling sync) has read these months since.
+            await self._run(
+                lambda: self.archive.set_meta({META_IMPORT_SKIPPED: unverified or None})
+            )
+            self._notify(None)
         if not any(job.kind == KIND_GAP for job in active):
             failed_recently = await self._run(
                 lambda: self.archive.failed_job_windows(KIND_GAP, now - FAILED_WINDOW_COOLDOWN)

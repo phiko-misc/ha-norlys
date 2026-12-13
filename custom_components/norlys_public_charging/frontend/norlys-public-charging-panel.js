@@ -844,7 +844,9 @@ class NorlysPublicChargingPanel extends HTMLElement {
     return `
       <div class="toolbar-row">
         <button data-action="back">← ${esc(this._t("back"))}</button>
-        <button data-action="open-month" data-month="${esc(detail.previous_month)}">‹ ${esc(this._t("previous"))}</button>
+        <button data-action="open-month" data-month="${esc(detail.previous_month || "")}" ${
+          detail.previous_month ? "" : "disabled"
+        }>‹ ${esc(this._t("previous"))}</button>
         ${this._monthSelect(this._state.detailMonth)}
         <button data-action="open-month" data-month="${esc(detail.next_month || "")}" ${
           detail.next_month ? "" : "disabled"

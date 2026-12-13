@@ -14,7 +14,9 @@ import hashlib
 import logging
 from pathlib import Path
 import sqlite3
+import time
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
@@ -36,9 +38,11 @@ from homeassistant.util.hass_dict import HassKey
 
 from .api import MontaAuthError, MontaClient, MontaError, TokenState
 from .archive import (
+    FREEZE_MAX_SECONDS,
     Archive,
     ArchiveAccountMismatchError,
     ArchiveError,
+    ArchiveFrozenError,
     ArchiveVersionError,
     CommitStats,
 )
@@ -95,8 +99,11 @@ DATA_PANEL_REGISTERED: HassKey[bool] = HassKey(f"{DOMAIN}_panel_registered")
 # One request budget per Monta account, kept across reloads and setup
 # retries so a server-imposed pause (HTTP 429 / Retry-After) is respected.
 DATA_LIMITERS: HassKey[dict[str, RateLimiter]] = HassKey(f"{DOMAIN}_limiters")
-# Set while Home Assistant makes a backup (see backup.py).
-DATA_BACKUP_ACTIVE: HassKey[bool] = HassKey(f"{DOMAIN}_backup_active")
+# Monotonic start time of a running Home Assistant backup (see backup.py).
+DATA_BACKUP_ACTIVE: HassKey[float] = HassKey(f"{DOMAIN}_backup_active")
+# Archives of entries that are being set up (not yet in runtime_data), so a
+# backup that starts meanwhile can pause their writes too.
+DATA_SETUP_ARCHIVES: HassKey[set[Archive]] = HassKey(f"{DOMAIN}_setup_archives")
 MONTH_ROLLOVER_DELAY = timedelta(seconds=5)
 
 
@@ -115,6 +122,23 @@ def client_fingerprint(client_id: str, client_secret: str) -> str:
     """
     material = f"{DOMAIN}\n{client_id}\n{client_secret}".encode()
     return hashlib.sha256(material).hexdigest()[:16]
+
+
+@callback
+def backup_active(hass: HomeAssistant) -> bool:
+    """Return True while Home Assistant makes a backup.
+
+    If the end of a backup is never reported, the flag expires after the same
+    time after which archive writes resume on their own.
+    """
+    started = hass.data.get(DATA_BACKUP_ACTIVE)
+    if started is None:
+        return False
+    if time.monotonic() - started < FREEZE_MAX_SECONDS:
+        return True
+    _LOGGER.warning("The end of a backup was not reported; archive access resumes")
+    hass.data.pop(DATA_BACKUP_ACTIVE, None)
+    return False
 
 
 @callback
@@ -225,7 +249,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: NorlysConfigEntry) -> bo
     options = dict(entry.options)
     tz = dt_util.get_default_time_zone()
 
-    if hass.data.get(DATA_BACKUP_ACTIVE):
+    if backup_active(hass):
         # Do not open (and possibly write) the archive while it is copied.
         raise ConfigEntryNotReady(translation_domain=DOMAIN, translation_key="backup_in_progress")
 
@@ -272,8 +296,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: NorlysConfigEntry) -> bo
         raise ConfigEntryAuthFailed(translation_domain=DOMAIN, translation_key="wrong_account")
 
     archive = Archive(archive_path(hass, account_key), account_key)
+    # A backup may have started while we waited for Monta. From here on the
+    # archive is visible to the backup platform, which pauses its writes.
+    setup_archives = hass.data.setdefault(DATA_SETUP_ARCHIVES, set())
+    setup_archives.add(archive)
+    try:
+        await _async_open_archive(hass, archive)
+        return await _async_setup_with_archive(
+            hass, entry, account_key, options, tz, archive, client, limiter, store
+        )
+    finally:
+        setup_archives.discard(archive)
+
+
+async def _async_open_archive(hass: HomeAssistant, archive: Archive) -> None:
+    """Open the archive, or explain why it cannot be opened now."""
+    if backup_active(hass):
+        raise ConfigEntryNotReady(translation_domain=DOMAIN, translation_key="backup_in_progress")
     try:
         await hass.async_add_executor_job(archive.open)
+    except ArchiveFrozenError as err:
+        raise ConfigEntryNotReady(
+            translation_domain=DOMAIN, translation_key="backup_in_progress"
+        ) from err
     except ArchiveVersionError as err:
         raise ConfigEntryError(
             translation_domain=DOMAIN, translation_key="archive_newer"
@@ -295,7 +340,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: NorlysConfigEntry) -> bo
             translation_key="archive_unreadable",
             translation_placeholders={"error": type(err).__name__},
         ) from err
+    if backup_active(hass):
+        # The backup started while the archive was opened (opening may have
+        # created or migrated it before the backup paused writes).
+        await hass.async_add_executor_job(archive.close)
+        raise ConfigEntryNotReady(translation_domain=DOMAIN, translation_key="backup_in_progress")
 
+
+async def _async_setup_with_archive(
+    hass: HomeAssistant,
+    entry: NorlysConfigEntry,
+    account_key: str,
+    options: dict[str, Any],
+    tz: ZoneInfo,
+    archive: Archive,
+    client: MontaClient,
+    limiter: RateLimiter,
+    store: Store[dict[str, Any]],
+) -> bool:
+    """Finish the setup of an entry whose archive is open."""
     coordinator: NorlysCoordinator | None = None
     try:
         initial = entry.data.get(CONF_INITIAL_TERMS)
@@ -437,11 +500,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: NorlysConfigEntry) -> b
         runtime.unsub_month_timer = None
     runtime.engine.stop()
     task = runtime.background_task
-    if task is not None and not task.done():
-        task.cancel()
-        # asyncio.wait does not re-raise the task's CancelledError, so our own
-        # cancellation (if any) is not swallowed.
-        await asyncio.wait((task,))
+    if task is not None:
+        if not task.done():
+            task.cancel()
+            # asyncio.wait does not re-raise the task's CancelledError, so our
+            # own cancellation (if any) is not swallowed.
+            await asyncio.wait((task,))
+        if not task.cancelled() and (err := task.exception()) is not None:
+            _LOGGER.debug("Background sync had stopped with %s", type(err).__name__)
     await runtime.coordinator.async_close()
     # Executor jobs still running hold the archive lock; close() waits for them.
     await hass.async_add_executor_job(runtime.archive.close)

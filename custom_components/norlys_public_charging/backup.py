@@ -8,6 +8,7 @@ Assistant backups. Writes are paused so the SQLite file is consistent; reads
 from __future__ import annotations
 
 import logging
+import time
 
 from homeassistant.core import HomeAssistant
 
@@ -22,7 +23,7 @@ async def async_pre_backup(hass: HomeAssistant) -> None:
     from . import DATA_BACKUP_ACTIVE
 
     # Entries that start while the backup runs wait (ConfigEntryNotReady).
-    hass.data[DATA_BACKUP_ACTIVE] = True
+    hass.data[DATA_BACKUP_ACTIVE] = time.monotonic()
     for archive in _archives(hass):
         await hass.async_add_executor_job(archive.freeze_writes)
     _LOGGER.debug("Archive writes paused for backup")
@@ -39,11 +40,16 @@ async def async_post_backup(hass: HomeAssistant) -> None:
 
 
 def _archives(hass: HomeAssistant) -> list[Archive]:
-    """Archives of every entry that has runtime data (loaded or not)."""
-    archives: list[Archive] = []
+    """Archives of every entry that has runtime data (loaded or not).
+
+    Also the archives of entries that are being set up right now.
+    """
+    from . import DATA_SETUP_ARCHIVES
+
+    archives: list[Archive] = list(hass.data.get(DATA_SETUP_ARCHIVES, ()))
     for entry in hass.config_entries.async_entries(DOMAIN):
         runtime = getattr(entry, "runtime_data", None)
         archive = getattr(runtime, "archive", None)
-        if isinstance(archive, Archive):
+        if isinstance(archive, Archive) and archive not in archives:
             archives.append(archive)
     return archives

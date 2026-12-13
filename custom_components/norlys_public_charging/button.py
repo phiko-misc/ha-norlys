@@ -5,6 +5,7 @@ from __future__ import annotations
 from homeassistant.components.button import ButtonEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import NorlysConfigEntry, NorlysCoordinator
@@ -32,6 +33,15 @@ class NorlysFullCheckButton(NorlysEntity, ButtonEntity):
         super().__init__(coordinator, "request_full_check")
 
     async def async_press(self) -> None:
-        """Request the full check."""
+        """Request the full check (administrators and automations only).
+
+        Like the ``request_full_check`` service: a full check spends the
+        account's request budget for a long time.
+        """
+        context = self._context
+        if context is not None and context.user_id is not None:
+            user = await self.hass.auth.async_get_user(context.user_id)
+            if user is None or not user.is_admin:
+                raise Unauthorized(context=context, entity_id=self.entity_id)
         await self.coordinator.engine.async_request_full_check()
         self.coordinator.async_schedule_publish()

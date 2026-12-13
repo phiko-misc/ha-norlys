@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -23,6 +24,7 @@ from custom_components.norlys_public_charging.api import (
 )
 from custom_components.norlys_public_charging.ratelimit import RateLimiter
 
+from . import fake_monta
 from .fake_monta import CLIENT_ID, CLIENT_SECRET, USER_ID, FakeMonta, connection_error, make_charge
 from .helpers import FakeClock, utc
 
@@ -161,6 +163,38 @@ async def test_concurrent_rejections_renew_the_token_once() -> None:
     # Every caller got a 401 for the same token; only one renewal is made.
     assert server.count("/auth/refresh") == 1
     assert server.count("/auth/token") == 1
+
+
+async def test_late_rejection_reuses_a_token_renewed_meanwhile() -> None:
+    server = FakeMonta()
+    client = _client(server)
+    await client.async_authenticate()
+    old = client.tokens.access_token
+    server.expire_access_tokens()
+    gate = asyncio.Event()
+    original = fake_monta._RequestContext.__aenter__
+
+    async def slow_second_caller(self: Any) -> Any:
+        _method, url, params, _json, headers = self._args
+        if url.endswith("/charges") and params.get("perPage") == 2 and not gate.is_set():
+            await gate.wait()  # still in flight with the old token
+        return await original(self)
+
+    with patch.object(fake_monta._RequestContext, "__aenter__", slow_second_caller):
+        late = asyncio.ensure_future(
+            client.async_get_charges(from_utc=None, to_utc=None, page=0, per_page=2)
+        )
+        await asyncio.sleep(0)
+        await client.async_get_charges(from_utc=None, to_utc=None, page=0, per_page=1)
+        assert server.count("/auth/refresh") == 1
+        gate.set()
+        await late
+    # The late 401 was for the old token: the renewed one is reused, not
+    # refreshed (or logged in) once more.
+    assert server.count("/auth/refresh") == 1
+    assert server.count("/auth/token") == 1
+    assert server.bearers.count(old) == 2
+    assert server.bearers[-1] == client.tokens.access_token
 
 
 @pytest.mark.parametrize(

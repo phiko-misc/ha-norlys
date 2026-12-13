@@ -17,10 +17,12 @@ from zoneinfo import ZoneInfo
 
 from .archive import Archive, StoredCharge
 from .billing import (
+    MIN_MONTH,
     ORE,
     MonthResult,
     SessionAllocation,
     add_months,
+    month_bounds_utc,
     month_of,
     month_range,
     round_money,
@@ -133,11 +135,14 @@ def serialize_session(
 
 
 def available_months(archive: Archive, tz: ZoneInfo, now: datetime) -> list[str]:
-    """All months from the oldest stored session to the current month (newest first)."""
+    """All months from the oldest stored session to the current month (newest first).
+
+    Sessions dated before 2000 (implausible timestamps) do not stretch the
+    list; they stay in the archive but belong to no month that can be shown.
+    """
     current = month_of(now, tz)
-    first, _last = archive.stopped_span()
-    oldest = month_of(first, tz) if first is not None else current
-    oldest = min(oldest, current)
+    first, _last = archive.stopped_span(not_before=month_bounds_utc(MIN_MONTH, tz)[0])
+    oldest = min(month_of(first, tz), current) if first is not None else current
     return list(reversed(month_range(oldest, current)))
 
 
@@ -214,7 +219,7 @@ def month_detail(
         "total_sessions": len(charges),
         "offset": offset,
         "limit": limit,
-        "previous_month": add_months(month, -1),
+        "previous_month": add_months(month, -1) if month > MIN_MONTH else None,
         "next_month": add_months(month, 1) if month < month_of(now, tz) else None,
         "sessions": [
             serialize_session(

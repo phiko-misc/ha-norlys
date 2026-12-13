@@ -42,7 +42,7 @@ from custom_components.norlys_public_charging.billing import (
     to_decimal,
 )
 from custom_components.norlys_public_charging.history import _safe_text
-from custom_components.norlys_public_charging.models import parse_charge
+from custom_components.norlys_public_charging.models import parse_charge, parse_datetime
 
 from .fake_monta import make_charge
 from .helpers import CPH, load_november, november_sessions, plan, surcharge, utc
@@ -464,3 +464,43 @@ def test_month_format_is_strict(value: str, valid: bool) -> None:
 )
 def test_csv_text_cannot_start_a_formula_in_any_dialect(text: str | None, expected: str) -> None:
     assert _safe_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("sessions", "issue"),
+    [
+        # Energy unknown, but the package is used up by known energy.
+        ([_session(1, utc(2026, 5, 2, 10), "250", "800.00"),
+          _session(2, utc(2026, 5, 3, 10), None, "50.00")], ISSUE_UNKNOWN_ENERGY),
+        ([_session(1, utc(2026, 5, 2, 10), "10", None)], ISSUE_MISSING_PRICE),
+        ([_session(1, utc(2026, 5, 2, 10), "10", "30.00", currency=None)], ISSUE_MISSING_CURRENCY),
+        ([_session(1, utc(2026, 5, 2, 10), "10", "3.00", currency="EUR")], ISSUE_NON_DKK_CURRENCY),
+    ],
+)
+def test_data_quality_issues_make_a_known_total_provisional(
+    sessions: list[BillingSession], issue: str
+) -> None:
+    result = calculate_month("2026-05", sessions, terms=[plan()], surcharges=surcharge("2026-05", "0"))
+    assert issue in result.issues
+    assert result.total_estimate_dkk is not None
+    assert result.status == STATUS_PROVISIONAL
+
+
+def test_last_month_a_user_can_enter_still_has_bounds() -> None:
+    assert is_valid_month("2099-12")
+    assert not is_valid_month("2100-01")
+    assert add_months("2099-12", 1) == "2100-01"
+    assert month_bounds_utc("2099-12", CPH) == (utc(2099, 11, 30, 23), utc(2099, 12, 31, 23))
+    assert month_bounds_utc("2000-01", CPH)[0] == utc(1999, 12, 31, 23)
+    assert add_months("2000-01", -1) == "1999-12"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00", "not a date", ""],
+)
+def test_timestamps_outside_the_utc_range_are_unknown(value: str) -> None:
+    assert parse_datetime(value) is None
+    payload = make_charge(1, created_at=utc(2026, 11, 5, 8))
+    payload["stoppedAt"] = value
+    assert parse_charge(payload).stopped_at is None
