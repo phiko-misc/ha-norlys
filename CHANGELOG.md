@@ -58,10 +58,11 @@ First version.
   one) *Provisional* with a note, is logged as a warning and prevents charges from being marked
   as missing in that pass. Only a pass over the whole month (or the current month up to now)
   can reset the count. Older creation months with such charges are re-read daily.
-  The import does not finish on the basis of such charges alone: if only these are missing from
-  Monta's total, it asks Monta (one request) whether older charges exist. The archive moves to
-  schema version 3 (automatic migration, keeping a copy; development builds of schema version 2
-  are also upgraded, and counts without known times are treated as open and re-read).
+  The import does not finish on the basis of such charges alone: if they alone make up the
+  difference to Monta's total, it asks Monta (one request) whether older charges exist. The
+  archive moves to schema version 3 (automatic migration, keeping a copy; development builds of
+  schema version 2 are also upgraded, and counts without known times are treated as open and
+  re-read).
 - Data quality problems make a month at least *Provisional*; an unknown status is treated as not
   finished.
 - CSV fields are also neutralised against formulas inside the field.

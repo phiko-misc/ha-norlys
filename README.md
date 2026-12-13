@@ -266,9 +266,9 @@ Only documented endpoints are used: `POST /auth/token`, `POST /auth/refresh`, `G
 `GET /charges` and `GET /charges/{id}`. No Partner API, app endpoints, webhooks or change
 markers are used.
 
-- **Ongoing:** On each update (by default every 15 minutes, see *Polling interval*), a window
-  covering the previous and the current month by `createdAt` is fetched, page by page (at most
-  100 per page). The window overlaps deliberately.
+- **Ongoing:** On each update (by default every 15 minutes, see *Polling interval (minutes)*),
+  a window covering the previous and the current month by `createdAt` is fetched, page by page
+  (at most 100 per page). The window overlaps deliberately.
 - **When Home Assistant starts,** the integration waits at most 20 seconds for Monta and
   otherwise shows the archive's data. The synchronisation then continues in the background
   straight away, e.g. when a new login has used up the minute's request budget. Home
@@ -291,8 +291,8 @@ markers are used.
   creation time). The months from the creation month – or an earlier billing month, e.g. when
   an offline charger reports a session after midnight – up to the latest possible billing
   month get the note about a charge without a usable id and are at least *Provisional*. The
-  latest month is at least the month after creation, and it is the current month as long as
-  the charge has no stop time and is not finished. In that pass, no sessions are marked as
+  latest month is at least the month after creation, and at least the current month as long
+  as the charge has no stop time and is not finished. In that pass, no sessions are marked as
   missing from the API, and a warning in the log names the month. Creation months before the
   previous month are re-read once a day (one month at a time, normally one request), so that a
   charge Monta has corrected is stored and the notes follow the charge's status; the previous
@@ -364,8 +364,9 @@ energy surcharge 250 × 1.35 = 337.50 DKK; extra cost 1,151.87 DKK; total 499 + 
 
 - This is an **estimate**, not an invoice. Norlys's invoice is decisive. You can enter it
   under *Fees and invoice* to compare.
-- The line "Operator transaction – settlement on Wallet balance" in Monta is **not** a refund
-  and is not included in the calculation.
+- Monta's ledger line for an operator transaction settled against the Wallet balance (shown in
+  Danish as *Operatørtransaktion – Afregning på Wallet-saldo*) is **not** a refund and is not
+  included in the calculation.
 - The package applies according to Norlys's terms; the integration cannot tell by itself
   whether a session is covered. Mark exceptions as *Not covered* in the panel.
 - Other Monta accounts are only calculated when you explicitly confirm that the charging is
