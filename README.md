@@ -26,7 +26,6 @@ integrations.
 - [Calculation model and caveats](#calculation-model-and-caveats)
 - [Updating](#updating)
 - [Archive: location, backup, restore and removal](#archive-location-backup-restore-and-removal)
-- [Migrating from an old YAML setup](#migrating-from-an-old-yaml-setup)
 - [Diagnostics and troubleshooting](#diagnostics-and-troubleshooting)
 - [Privacy and security](#privacy-and-security)
 - [Development and tests](#development-and-tests)
@@ -469,25 +468,6 @@ visibly instead of changing the file.
   2. Delete `<config>/norlys_public_charging/` (e.g. with File editor or Samba).
   3. Delete the statistics under **Developer tools → Statistics**.
   4. Uninstall it in HACS, and restart.
-
-## Migrating from an old YAML setup
-
-If you previously fetched Monta data with YAML (e.g. `rest`, `command_line`, scripts, pyscript
-or AppDaemon), avoid having two setups poll at the same time. They share the request limit,
-and Monta's refresh tokens can only be used once, so two clients using the same application
-can log each other out.
-
-1. Take a backup.
-2. Remove or comment out the old YAML sensors, commands and automations that call Monta, and
-   restart.
-3. Check in the log that calls from the old setup no longer appear.
-4. Install and set up the integration as described above. Enter the Client ID and secret in
-   the UI. The integration reads no YAML, and a `norlys_public_charging:` block in
-   `configuration.yaml` causes an error in the log.
-5. Remove the old secrets from `secrets.yaml` once they are no longer used.
-6. The old sensors' history stays in the Recorder under their old entity IDs. The new
-   integration fetches its own history from the API. Do not give the new entities the old IDs
-   if their meaning or unit differs.
 
 ## Diagnostics and troubleshooting
 
