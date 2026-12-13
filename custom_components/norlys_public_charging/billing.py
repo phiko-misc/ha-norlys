@@ -32,13 +32,14 @@ CURRENCY_DKK: Final = "DKK"
 ORE: Final = Decimal("0.01")
 ZERO: Final = Decimal(0)
 
-# Months a user (options, panel, export) can name. Strict: no surrounding
+# Months a user (options, panel, export) can name. Strict: ASCII digits only
+# (``\d`` would also match e.g. Arabic-Indic digits), no surrounding
 # whitespace or trailing newline (``$`` would accept "2026-11\n").
-MONTH_RE: Final = re.compile(r"^(20\d{2})-(0[1-9]|1[0-2])\Z")
+MONTH_RE: Final = re.compile(r"^(20[0-9]{2})-(0[1-9]|1[0-2])\Z")
 MIN_MONTH: Final = "2000-01"
 # Month keys used internally (e.g. the month after 2099-12, or the month
 # before 2000-01). The year range keeps date arithmetic inside datetime.
-_MONTH_KEY_RE: Final = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])\Z")
+_MONTH_KEY_RE: Final = re.compile(r"^([0-9]{4})-(0[1-9]|1[0-2])\Z")
 _MIN_KEY_YEAR: Final = 1000
 _MAX_KEY_YEAR: Final = 9998
 

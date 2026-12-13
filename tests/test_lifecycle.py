@@ -6,6 +6,7 @@ import asyncio
 import logging
 import sqlite3
 import time
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -13,7 +14,7 @@ from homeassistant.auth.const import GROUP_ID_USER
 from homeassistant.auth.models import User
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import Context, HomeAssistant
-from homeassistant.exceptions import Unauthorized
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
 
@@ -29,6 +30,7 @@ from custom_components.norlys_public_charging.archive import FREEZE_MAX_SECONDS,
 from custom_components.norlys_public_charging.backup import (
     async_post_backup,
     async_pre_backup,
+    backup_still_running,
 )
 from custom_components.norlys_public_charging.const import (
     ATTR_CONFIG_ENTRY_ID,
@@ -43,7 +45,8 @@ from .fake_monta import CLIENT_ID, USER_ID, FakeMonta
 
 pytestmark = pytest.mark.usefixtures("copenhagen")
 
-COORDINATOR = "custom_components.norlys_public_charging.coordinator"
+INTEGRATION = "custom_components.norlys_public_charging"
+COORDINATOR = f"{INTEGRATION}.coordinator"
 
 
 async def test_waiting_request_blocks_neither_publish_nor_unload(
@@ -278,6 +281,9 @@ async def test_backup_that_starts_while_the_archive_is_opened(
     await wait_for_import(hass, runtime)
     assert await hass.config_entries.async_unload(config_entry.entry_id)
     path = archive_path(hass, config_entry.unique_id)
+    if moment == "before_open":
+        # No archive yet: an open during the backup would create the file.
+        path.unlink()
     original = Archive.open
     seen: dict[str, Any] = {}
 
@@ -287,7 +293,7 @@ async def test_backup_that_starts_while_the_archive_is_opened(
             original(self)
         seen["registered"] = self in hass.data.get(DATA_SETUP_ARCHIVES, ())
         asyncio.run_coroutine_threadsafe(async_pre_backup(hass), hass.loop).result(5)
-        seen["mtime"] = path.stat().st_mtime_ns
+        seen["mtime"] = path.stat().st_mtime_ns if path.exists() else None
         if moment == "before_open":
             original(self)
 
@@ -296,7 +302,8 @@ async def test_backup_that_starts_while_the_archive_is_opened(
         await hass.async_block_till_done()
     assert seen["registered"]  # the backup platform could pause this archive
     assert config_entry.state is ConfigEntryState.SETUP_RETRY
-    assert path.stat().st_mtime_ns == seen["mtime"]  # untouched during the backup
+    # Untouched during the backup (and not created, if it did not exist).
+    assert (path.stat().st_mtime_ns if path.exists() else None) == seen["mtime"]
     await async_post_backup(hass)
     assert await hass.config_entries.async_reload(config_entry.entry_id)
     await hass.async_block_till_done()
@@ -319,7 +326,7 @@ async def test_unreported_backup_end_does_not_block_setup_forever(
     await hass.async_block_till_done()
     assert config_entry.state is ConfigEntryState.LOADED
     assert DATA_BACKUP_ACTIVE not in hass.data
-    assert "end of a backup was not reported" in caplog.text
+    assert "its end was not reported" in caplog.text
     assert await hass.config_entries.async_unload(config_entry.entry_id)
 
 
@@ -395,3 +402,57 @@ async def test_sync_cut_short_during_setup_continues_after_setup(
     assert runtime.engine.status.last_success is not None
     assert mock_session.count("/charges") >= 1
     assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+async def test_long_backup_that_is_still_running_keeps_setup_waiting(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta,
+    fast_limiter: None,
+) -> None:
+    config_entry.add_to_hass(hass)
+    # Started more than 30 minutes ago, but Home Assistant still creates it.
+    hass.data[DATA_BACKUP_ACTIVE] = time.monotonic() - FREEZE_MAX_SECONDS - 1
+    with patch(f"{INTEGRATION}.backup_still_running", return_value=True):
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+    assert config_entry.state is ConfigEntryState.SETUP_RETRY
+    assert not archive_path(hass, config_entry.unique_id).exists()
+    assert DATA_BACKUP_ACTIVE in hass.data
+    with patch(f"{INTEGRATION}.backup_still_running", return_value=False):
+        assert await hass.config_entries.async_reload(config_entry.entry_id)
+        await hass.async_block_till_done()
+    assert config_entry.state is ConfigEntryState.LOADED
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("manager", "expected"),
+    [
+        (SimpleNamespace(state="create_backup"), True),
+        (SimpleNamespace(state="idle"), False),
+        (HomeAssistantError("Backup integration is not available"), False),
+    ],
+)
+async def test_backup_state_comes_from_the_backup_manager(
+    hass: HomeAssistant, manager: Any, expected: bool,
+) -> None:
+    kwargs = {"side_effect": manager} if isinstance(manager, Exception) else {"return_value": manager}
+    with patch("homeassistant.components.backup.async_get_manager", **kwargs):
+        assert backup_still_running(hass) is expected
+
+
+async def test_crashed_background_sync_is_reported_at_unload(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta,
+    fast_limiter: None, caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def crash(self: SyncEngine) -> None:
+        raise RuntimeError("disk I/O error")
+
+    with patch.object(SyncEngine, "async_run_background", crash):
+        await setup_entry(hass, config_entry)
+        await hass.async_block_till_done()
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any(
+        "background sync had stopped unexpectedly" in r.getMessage() and r.exc_info
+        for r in errors
+    )

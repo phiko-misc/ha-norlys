@@ -7,6 +7,7 @@ Assistant backups. Writes are paused so the SQLite file is consistent; reads
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import logging
 import time
 
@@ -17,6 +18,9 @@ from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
+# BackupManagerState.CREATE_BACKUP (compared as text: the enum is not exported).
+CREATE_BACKUP_STATE = "create_backup"
+
 
 async def async_pre_backup(hass: HomeAssistant) -> None:
     """Freeze archive writes of all entries that have an open archive."""
@@ -24,9 +28,37 @@ async def async_pre_backup(hass: HomeAssistant) -> None:
 
     # Entries that start while the backup runs wait (ConfigEntryNotReady).
     hass.data[DATA_BACKUP_ACTIVE] = time.monotonic()
+    still_running = _state_reader(hass)
     for archive in _archives(hass):
-        await hass.async_add_executor_job(archive.freeze_writes)
+        await hass.async_add_executor_job(archive.freeze_writes, still_running)
     _LOGGER.debug("Archive writes paused for backup")
+
+
+def backup_still_running(hass: HomeAssistant) -> bool:
+    """Return True if Home Assistant's backup manager is creating a backup.
+
+    Used only after FREEZE_MAX_SECONDS, to tell a long backup from one whose
+    end was never reported. Without the backup manager the answer is False.
+    """
+    reader = _state_reader(hass)
+    return reader is not None and reader()
+
+
+def _state_reader(hass: HomeAssistant) -> Callable[[], bool] | None:
+    """A thread-safe check of the backup manager's state, if it is available."""
+    try:
+        # Imported lazily: the backup integration is optional.
+        from homeassistant.components.backup import async_get_manager
+
+        manager = async_get_manager(hass)
+    except Exception:  # backup integration missing or not loaded
+        return None
+
+    def creating() -> bool:
+        # A plain attribute read: safe from the executor threads that write.
+        return str(manager.state) == CREATE_BACKUP_STATE
+
+    return creating
 
 
 async def async_post_backup(hass: HomeAssistant) -> None:

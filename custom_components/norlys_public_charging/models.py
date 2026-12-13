@@ -33,6 +33,12 @@ def account_key_for(user_id: int) -> str:
     return digest[:20]
 
 
+# Timestamps outside these years are treated as unknown: they cannot be
+# converted to every local time zone or grouped into a month.
+MIN_PLAUSIBLE_YEAR = 1000
+MAX_PLAUSIBLE_YEAR = 9998
+
+
 def parse_datetime(value: Any) -> datetime | None:
     """Parse an ISO 8601 timestamp into an aware UTC datetime."""
     if not isinstance(value, str) or not value.strip():
@@ -45,10 +51,14 @@ def parse_datetime(value: Any) -> datetime | None:
         if result.tzinfo is None:
             # Monta documents UTC timestamps; treat naive values as UTC.
             result = result.replace(tzinfo=UTC)
-        return result.astimezone(UTC)
+        result = result.astimezone(UTC)
     except (ValueError, OverflowError):
         # e.g. "0001-01-01T00:00:00+01:00" cannot be expressed in UTC.
         return None
+    if not MIN_PLAUSIBLE_YEAR <= result.year <= MAX_PLAUSIBLE_YEAR:
+        # Sentinels like 9999-12-31: no local time or month can be derived.
+        return None
+    return result
 
 
 def format_datetime(value: datetime | None) -> str | None:

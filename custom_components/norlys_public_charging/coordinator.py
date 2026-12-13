@@ -319,4 +319,4 @@ class NorlysCoordinator(DataUpdateCoordinator[NorlysData]):
             # Retrieve the result so a task that had already failed is not
             # reported as "exception was never retrieved".
             if not task.cancelled() and (err := task.exception()) is not None:
-                _LOGGER.debug("Task %s had stopped with %s", task.get_name(), type(err).__name__)
+                _LOGGER.error("Task %s had stopped unexpectedly", task.get_name(), exc_info=err)

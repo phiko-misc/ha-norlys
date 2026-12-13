@@ -6,6 +6,7 @@ import asyncio
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
+import sqlite3
 from typing import Any
 
 import pytest
@@ -329,6 +330,35 @@ async def test_background_auth_failure_pauses_then_retries(env: Env) -> None:
         env.engine.wake()
         await _until(lambda: env.server.count("/charges") > 0)
         assert env.auth_failures == 1
+    finally:
+        env.engine.stop()
+        await asyncio.wait_for(task, 5)
+
+
+async def test_unexpected_error_does_not_stop_the_background_worker(
+    env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    original = env.archive.earliest_not_before
+    calls = {"n": 0}
+
+    def disk_error_once() -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise sqlite3.OperationalError("disk I/O error")
+        return original()
+
+    env.archive.earliest_not_before = disk_error_once  # type: ignore[method-assign]
+    task = asyncio.create_task(env.engine.async_run_background())
+    try:
+        await _until(lambda: env.engine.status.last_background_error == "unexpected")
+        assert "Unexpected error in background sync" in caplog.text
+        await asyncio.sleep(0.1)
+        # Still running, and backing off instead of retrying at once.
+        assert not task.done()
+        assert calls["n"] == 1
+        env.engine.wake()
+        await _until(lambda: calls["n"] >= 2)
+        assert not task.done()
     finally:
         env.engine.stop()
         await asyncio.wait_for(task, 5)

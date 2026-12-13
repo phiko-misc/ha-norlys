@@ -278,7 +278,12 @@ def _number(value: Decimal | None, danish: bool, quantum: Decimal | None = None)
 
 
 def _local(value: datetime | None, tz: ZoneInfo) -> str:
-    return value.astimezone(tz).isoformat(timespec="seconds") if value else ""
+    if value is None:
+        return ""
+    try:
+        return value.astimezone(tz).isoformat(timespec="seconds")
+    except OverflowError:
+        return ""
 
 
 def export_csv(

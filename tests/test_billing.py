@@ -444,6 +444,8 @@ def test_not_covered_figures_do_not_depend_on_terms() -> None:
         ("0001-01", False),
         ("9999-12", False),
         ("2026-1", False),
+        ("20\u0662\u0666-11", False),  # Arabic-Indic digits
+        ("２０２６-11", False),  # full-width digits
     ],
 )
 def test_month_format_is_strict(value: str, valid: bool) -> None:
@@ -497,10 +499,24 @@ def test_last_month_a_user_can_enter_still_has_bounds() -> None:
 
 @pytest.mark.parametrize(
     "value",
-    ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00", "not a date", ""],
+    [
+        "0001-01-01T00:00:00+01:00",
+        "9999-12-31T23:59:59-01:00",
+        "9999-12-31T23:59:59Z",  # valid in UTC, but not in Danish time
+        "0999-06-01T00:00:00Z",
+        "not a date",
+        "",
+    ],
 )
 def test_timestamps_outside_the_utc_range_are_unknown(value: str) -> None:
     assert parse_datetime(value) is None
     payload = make_charge(1, created_at=utc(2026, 11, 5, 8))
     payload["stoppedAt"] = value
     assert parse_charge(payload).stopped_at is None
+
+
+def test_csv_local_time_never_overflows() -> None:
+    from custom_components.norlys_public_charging.history import _local
+
+    assert _local(datetime(9999, 12, 31, 23, 30, tzinfo=UTC), CPH) == ""
+    assert _local(utc(2026, 11, 1, 12), CPH) == "2026-11-01T13:00:00+01:00"

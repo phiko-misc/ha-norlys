@@ -135,6 +135,10 @@ def _writer[**P, R](func: Callable[P, R]) -> Callable[P, R]:
         while True:
             remaining = max(0.0, deadline - time.monotonic())
             if not self._writes_allowed.wait(timeout=remaining):  # type: ignore[attr-defined]
+                if self._backup_still_running():  # type: ignore[attr-defined]
+                    # A long backup that Home Assistant still reports as running.
+                    deadline = time.monotonic() + FREEZE_MAX_SECONDS
+                    continue
                 _LOGGER.warning("Archive writes were frozen for too long; resuming")
                 self._writes_allowed.set()  # type: ignore[attr-defined]
             with self._lock:  # type: ignore[attr-defined]
@@ -487,6 +491,7 @@ class Archive:
         self._lock = threading.RLock()
         self._writes_allowed = threading.Event()
         self._writes_allowed.set()
+        self._still_frozen: Callable[[], bool] | None = None
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -589,16 +594,32 @@ class Archive:
 
     # -- backup freeze -----------------------------------------------------------
 
-    def freeze_writes(self) -> None:
-        """Block new write transactions and wait for a running one. Blocking."""
+    def freeze_writes(self, still_frozen: Callable[[], bool] | None = None) -> None:
+        """Block new write transactions and wait for a running one. Blocking.
+
+        Writes resume on their own after FREEZE_MAX_SECONDS unless
+        ``still_frozen`` (called from the writing thread) reports that the
+        backup is still running.
+        """
         _assert_not_in_event_loop()
+        self._still_frozen = still_frozen
         self._writes_allowed.clear()
         with self._lock:
             pass
 
     def thaw_writes(self) -> None:
         """Allow writes again."""
+        self._still_frozen = None
         self._writes_allowed.set()
+
+    def _backup_still_running(self) -> bool:
+        check = self._still_frozen
+        if check is None or self._writes_allowed.is_set():
+            return False
+        try:
+            return bool(check())
+        except Exception:  # never let a status check break writes
+            return False
 
     # -- meta ------------------------------------------------------------------
 

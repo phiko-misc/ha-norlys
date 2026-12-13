@@ -197,7 +197,7 @@ andet er nævnt. Ukendte værdier vises som *ukendt*, aldrig som 0.
 | Beregningsstatus | *Fuldstændig*, *Foreløbig*, *Ubestemt* eller *Ikke konfigureret*; attributten `issues` angiver årsagen. |
 | Seneste ladning | Stoptidspunkt for den seneste ladning. |
 | Seneste vellykkede synkronisering, Historikimport, Forældede data | Diagnostik. |
-| Knappen Anmod om fuld kontrol | Starter en fuld kontrol af arkivet. Det gør tjenesten `norlys_public_charging.request_full_check` også. Begge kan kun bruges af administratorer og automatiseringer. Kører en fuld kontrol allerede, sættes der ingen ny i kø; knappen og tjenesten skriver kun en INFO-linje i loggen, mens panelet viser *kører allerede*. |
+| Knappen Anmod om fuld kontrol | Starter en fuld kontrol af arkivet. Det gør tjenesten `norlys_public_charging.request_full_check` også. Begge kan kun bruges af administratorer og automatiseringer. Kører en fuld kontrol allerede, sættes der ingen ny i kø; knappen og tjenesten skriver kun en INFO-linje i loggen, mens panelet viser *kører allerede*. Trykker en bruger uden administratorrettigheder, afvises anmodningen, men Home Assistant har allerede opdateret knappens tidspunkt for seneste tryk (det sker, før integrationen kan afvise). |
 
 ## Historikpanel og CSV-eksport
 
@@ -234,6 +234,8 @@ decimalkomma og BOM):
   et af tegnene `=`, `+`, `-`, `@` følger efter `,`, `;`, tabulator eller linjeskift inde i
   feltet.
 - Filen indeholder ingen ladestander- eller adresseoplysninger.
+- *Hele historikken* omfatter de måneder, panelet viser. Ladninger med en stoptid før år 2000
+  (usandsynlige tidsstempler) bliver i arkivet, men kommer ikke med i eksporten.
 
 ## Langtidsstatistik
 
@@ -290,6 +292,8 @@ eller ændringsmarkører.
 - **Afvist login:** Start af genautentificeringsforløb (se ovenfor). Baggrundsjobbene holder
   pause og prøver igen efter 30 minutter, så en midlertidig afvisning ikke stopper dem for
   altid. Tokens fra tidligere oplysninger genbruges aldrig efter ny Client ID eller secret.
+- **Uventede fejl** i baggrundsjobbene (fx en diskfejl) logges som fejl med detaljer, og der
+  ventes 1, 2, 4 … højst 60 minutter, før der prøves igen; baggrundsjobbene stopper ikke.
 - **Tokens:** Access- og refresh-token gemmes i Home Assistants private lager (`.storage`).
   Refresh-tokens roteres og gemmes straks, og der kører aldrig to fornyelser samtidig.
 
@@ -331,7 +335,8 @@ offentliggjort): 29 ladninger, heraf 23 med energi og 6 med 0 kWh, i alt 482,72 
   Datakvalitetsproblemer (ukendt energi, manglende eller negativ pris, anden valuta, manglende
   stoptid) gør altid måneden mindst *Foreløbig*; en negativ pris bruges aldrig som et beløb.
   En ladning uden kendt status regnes som ikke afsluttet. En pris på præcis 0 kræver ingen
-  valuta.
+  valuta. Tidsstempler, der ikke kan omregnes til lokal tid (fx `9999-12-31`), regnes som
+  ukendte.
   Ladninger med 0 kWh bevares; positiv energi tæller med, også hvis ladningen stoppede med en
   fejl.
 
@@ -353,9 +358,12 @@ ikke af en ældre version; integrationen fejler i så fald synligt i stedet for 
 - **Backup:** Arkivet ligger i konfigurationsmappen og kommer derfor med i Home Assistants
   almindelige backups. Mens en backup tages, holder integrationen skrivninger tilbage, så
   filen er konsistent. En integration, der startes under en backup, venter, til den er færdig;
-  det gælder også, når backuppen begynder midt i opstarten. Meldes afslutningen af en backup
-  aldrig, genoptages skrivninger og opstart efter 30 minutter. Unload venter ikke på backuppen;
-  en tilbageholdt skrivning annulleres helt, aldrig halvt.
+  det gælder også, når backuppen begynder midt i opstarten. Varer en backup mere end 30
+  minutter, ventes der, så længe Home Assistants backup-manager melder, at backuppen stadig
+  oprettes. Meldes afslutningen aldrig, og melder backup-manageren heller ikke længere en
+  igangværende backup (fx ved backups styret af Supervisor), genoptages skrivninger og opstart
+  efter 30 minutter. Unload venter ikke på backuppen; en tilbageholdt skrivning annulleres
+  helt, aldrig halvt.
 - **Låst arkiv:** Er arkivfilen låst, disken fuld, eller sker der en I/O-fejl ved åbning, prøver
   Home Assistant opsætningen igen automatisk. En ulæselig fil giver en synlig fejl.
 - **Gendannelse:** Gendan en Home Assistant-backup som normalt. Alternativt: stop Home
@@ -442,6 +450,8 @@ endpoints. De dækker blandt andet:
 - adskilte konti, månedsskift og sommertid, manglende energitillæg
 - mange års historik med begrænset antal forespørgsler
 - at arkiv-I/O aldrig kører i event-loopet, og at unload ikke efterlader job
+- backup under opstart og drift, låst arkiv, pause efter 429 på tværs af genindlæsning
+- administratorkrav for tjeneste og knap, CSV-formelneutralisering og månedsgrænser
 
 GitHub Actions kører HACS-validering, hassfest og pytest
 (`.github/workflows/validate.yml`, `.github/workflows/tests.yml`).

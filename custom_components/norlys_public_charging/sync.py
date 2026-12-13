@@ -101,6 +101,8 @@ OPEN_CHECK_ERROR_MAX = timedelta(hours=24)
 # After an authentication failure the worker pauses (a re-authentication flow
 # is started) and then tries again, so a misjudged temporary 401 cannot stop
 # background work for good.
+UNEXPECTED_ERROR_BASE_DELAY = timedelta(minutes=1)
+UNEXPECTED_ERROR_MAX_DELAY = timedelta(hours=1)
 AUTH_RETRY_AFTER = timedelta(minutes=30)
 
 META_IMPORT_STATE = "import_state"
@@ -231,6 +233,7 @@ class SyncEngine:
         self._rolling_lock = asyncio.Lock()
         self._open_check_errors: dict[int, int] = {}
         self._last_cleanup: datetime | None = None
+        self._unexpected_errors = 0
 
     # -- helpers -----------------------------------------------------------------
 
@@ -429,22 +432,37 @@ class SyncEngine:
             while not self._stopping:
                 try:
                     worked = await self._step()
+                    if not worked:
+                        await self._idle_wait()
                 except MontaAuthError:
                     self.status.auth_failed = True
                     self._record_error(ERROR_AUTH, self._now())
                     self.status.last_background_error = ERROR_AUTH
                     if self._on_auth_failed is not None:
-                        self._on_auth_failed()
+                        try:
+                            self._on_auth_failed()
+                        except Exception:
+                            _LOGGER.exception("Could not start re-authentication")
                     await self._wait(AUTH_RETRY_AFTER.total_seconds())
                     continue
                 except asyncio.CancelledError:
                     raise
                 except Exception:
-                    _LOGGER.exception("Unexpected error in background sync")
+                    # Never let the worker die silently; back off so a
+                    # persistent fault (e.g. a disk error) does not spin.
+                    self._unexpected_errors += 1
+                    delay = min(
+                        UNEXPECTED_ERROR_MAX_DELAY.total_seconds(),
+                        UNEXPECTED_ERROR_BASE_DELAY.total_seconds()
+                        * 2 ** min(self._unexpected_errors - 1, 10),
+                    )
+                    _LOGGER.exception(
+                        "Unexpected error in background sync; trying again in %.0f s", delay
+                    )
                     self.status.last_background_error = "unexpected"
-                    worked = False
-                if not worked:
-                    await self._idle_wait()
+                    await self._wait(delay)
+                    continue
+                self._unexpected_errors = 0
         finally:
             self.status.background_running = False
             self.status.background_busy = False

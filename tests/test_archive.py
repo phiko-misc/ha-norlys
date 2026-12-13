@@ -291,6 +291,34 @@ def test_freeze_blocks_writes_until_thaw(archive: Archive) -> None:
     assert archive.get_charge(1) is not None
 
 
+def test_frozen_writes_wait_while_the_backup_still_runs(
+    archive: Archive, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import threading
+
+    from custom_components.norlys_public_charging import archive as archive_module
+
+    monkeypatch.setattr(archive_module, "FREEZE_MAX_SECONDS", 0.05)
+    running = threading.Event()
+    running.set()
+    archive.freeze_writes(still_frozen=running.is_set)
+    done = threading.Event()
+
+    def writer() -> None:
+        archive.commit_fetched([_charge(1)], NOW, NOW)
+        done.set()
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+    # Far beyond the safety limit, but the backup is still reported as running.
+    assert not done.wait(0.5)
+    running.clear()  # its end was never reported: writes resume on their own
+    assert done.wait(5)
+    thread.join()
+    assert archive.get_charge(1) is not None
+    assert "frozen for too long" in caplog.text
+
+
 def test_hourly_totals_skip_unknown_energy(archive: Archive) -> None:
     archive.commit_fetched(
         [

@@ -46,6 +46,7 @@ from .archive import (
     ArchiveVersionError,
     CommitStats,
 )
+from .backup import backup_still_running
 from .billing import add_months, month_bounds_utc, month_of, to_decimal
 from .const import (
     ARCHIVE_DIR_NAME,
@@ -129,14 +130,19 @@ def backup_active(hass: HomeAssistant) -> bool:
     """Return True while Home Assistant makes a backup.
 
     If the end of a backup is never reported, the flag expires after the same
-    time after which archive writes resume on their own.
+    time after which archive writes resume on their own, unless the backup
+    manager still reports that it is creating a backup.
     """
     started = hass.data.get(DATA_BACKUP_ACTIVE)
     if started is None:
         return False
-    if time.monotonic() - started < FREEZE_MAX_SECONDS:
+    if time.monotonic() - started < FREEZE_MAX_SECONDS or backup_still_running(hass):
         return True
-    _LOGGER.warning("The end of a backup was not reported; archive access resumes")
+    _LOGGER.warning(
+        "A backup started more than %d minutes ago and its end was not reported; "
+        "archive access resumes",
+        FREEZE_MAX_SECONDS // 60,
+    )
     hass.data.pop(DATA_BACKUP_ACTIVE, None)
     return False
 
@@ -507,7 +513,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: NorlysConfigEntry) -> b
             # own cancellation (if any) is not swallowed.
             await asyncio.wait((task,))
         if not task.cancelled() and (err := task.exception()) is not None:
-            _LOGGER.debug("Background sync had stopped with %s", type(err).__name__)
+            _LOGGER.error("The background sync had stopped unexpectedly", exc_info=err)
     await runtime.coordinator.async_close()
     # Executor jobs still running hold the archive lock; close() waits for them.
     await hass.async_add_executor_job(runtime.archive.close)
