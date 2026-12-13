@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 from decimal import Decimal
+import logging
 from pathlib import Path
 import sqlite3
+import time
 
 import pytest
 
@@ -19,7 +21,9 @@ from custom_components.norlys_public_charging.archive import (
     ArchiveVersionError,
     WindowSpec,
 )
+from custom_components.norlys_public_charging.billing import ISSUE_MISSING_STOP_TIME
 from custom_components.norlys_public_charging.history import available_months, export_csv
+from custom_components.norlys_public_charging.snapshot import build_snapshot
 
 from .fake_monta import make_charge
 from .helpers import CPH, utc
@@ -299,6 +303,7 @@ def test_frozen_writes_wait_while_the_backup_still_runs(
     from custom_components.norlys_public_charging import archive as archive_module
 
     monkeypatch.setattr(archive_module, "FREEZE_MAX_SECONDS", 0.05)
+    monkeypatch.setattr(archive_module, "FREEZE_POLL_SECONDS", 0.05)
     running = threading.Event()
     running.set()
     archive.freeze_writes(still_frozen=running.is_set)
@@ -312,11 +317,63 @@ def test_frozen_writes_wait_while_the_backup_still_runs(
     thread.start()
     # Far beyond the safety limit, but the backup is still reported as running.
     assert not done.wait(0.5)
+    # The longer wait is logged as a warning, once.
+    warnings = [
+        r for r in caplog.records
+        if "they resume when it ends" in r.getMessage() and r.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 1
     running.clear()  # its end was never reported: writes resume on their own
     assert done.wait(5)
     thread.join()
     assert archive.get_charge(1) is not None
     assert "frozen for too long" in caplog.text
+
+
+def test_frozen_writes_resume_after_the_absolute_limit(
+    archive: Archive, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import threading
+
+    from custom_components.norlys_public_charging import archive as archive_module
+
+    monkeypatch.setattr(archive_module, "FREEZE_MAX_SECONDS", 0.05)
+    monkeypatch.setattr(archive_module, "FREEZE_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(archive_module, "FREEZE_ABSOLUTE_MAX_SECONDS", 0.4)
+    # The backup manager reports a backup that never ends (e.g. Supervisor
+    # lost the job).
+    archive.freeze_writes(still_frozen=lambda: True)
+    done = threading.Event()
+
+    def writer() -> None:
+        archive.commit_fetched([_charge(1)], NOW, NOW)
+        done.set()
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+    assert not done.wait(0.2)
+    assert done.wait(5)
+    thread.join()
+    assert archive.get_charge(1) is not None
+    assert "for a backup that has not ended; resuming" in caplog.text
+
+
+def test_a_writer_does_not_resume_a_new_freeze_early(
+    archive: Archive, monkeypatch: pytest.MonkeyPatch
+) -> None:
+
+    from custom_components.norlys_public_charging import archive as archive_module
+
+    monkeypatch.setattr(archive_module, "FREEZE_MAX_SECONDS", 30)
+    archive.freeze_writes()  # no backup manager to ask
+    # A writer whose wait ran out because it read the start of an earlier
+    # freeze: the new freeze has just started, so it keeps waiting.
+    deadline = archive._keep_frozen_until()
+    assert deadline is not None
+    assert deadline - time.monotonic() > 20
+    assert not archive._writes_allowed.is_set()
+    archive.thaw_writes()
+    assert archive._keep_frozen_until() is None
 
 
 def test_hourly_totals_skip_unknown_energy(archive: Archive) -> None:
@@ -348,15 +405,61 @@ def test_archive_is_not_opened_while_writes_are_paused(tmp_path: Path) -> None:
     arc.close()
 
 
+def test_implausible_stop_time_is_billed_by_start_time_and_flagged(archive: Archive) -> None:
+    epoch = _charge(1, kwh="10", price="35")
+    epoch["stoppedAt"] = "1970-01-01T00:00:00Z"  # a sentinel, not a real stop
+    far = _charge(2, kwh="5", price="17.50")
+    far["stoppedAt"] = "2999-01-01T00:00:00Z"
+    archive.commit_fetched([epoch, far], NOW, NOW)
+    for charge_id in (1, 2):
+        stored = archive.get_charge(charge_id)
+        assert stored is not None and stored.record.stopped_at is None
+    snapshot = build_snapshot(archive, CPH, NOW, timedelta(hours=6))
+    # Neither charge disappears: both count in the month they started in.
+    assert snapshot.current.session_count == 2
+    assert snapshot.current.energy_kwh == Decimal(15)
+    assert ISSUE_MISSING_STOP_TIME in snapshot.current.issues
+    assert snapshot.unplaced_charges == 0
+    assert snapshot.last_charge is None
+
+
+def test_charges_that_belong_to_no_month_are_counted(archive: Archive) -> None:
+    later = _charge(1, stopped_at=utc(2027, 3, 1, 9), updated_at=utc(2027, 3, 1, 9))
+    undated = _charge(2)
+    for key in ("createdAt", "startedAt", "stoppedAt"):
+        undated[key] = None
+    charging = _charge(3, stopped_at=None, state="charging")  # in progress: not counted
+    normal = _charge(4)
+    archive.commit_fetched([later, undated, charging, normal], NOW, NOW)
+    snapshot = build_snapshot(archive, CPH, NOW, timedelta(hours=6))
+    assert snapshot.unplaced_charges == 2
+    assert snapshot.current.session_count == 1
+    # A stop time after the current month is not the latest charge.
+    assert snapshot.last_charge is not None
+    assert snapshot.last_charge.record.charge_id == 4
+    # It is counted in its own month once that month has come.
+    later_now = utc(2027, 3, 15, 12)
+    assert build_snapshot(archive, CPH, later_now, timedelta(hours=6)).unplaced_charges == 1
+
+
 def test_implausible_stop_times_do_not_break_the_month_list(archive: Archive) -> None:
     old = _charge(2, created_at=utc(1999, 6, 1, 8), started_at=utc(1999, 6, 1, 8),
                   stopped_at=utc(1999, 6, 1, 9), updated_at=utc(1999, 6, 1, 9))
     sentinel = _charge(3)
     sentinel["stoppedAt"] = "0001-01-01T00:00:00+01:00"
-    archive.commit_fetched([_charge(1), old, sentinel], NOW, NOW)
-    assert archive.counts()["total"] == 3
+    archive.commit_fetched([_charge(1), old, sentinel, _charge(4)], NOW, NOW)
+    assert archive.counts()["total"] == 4
+    # A stop time stored before the plausible range existed (e.g. an archive
+    # restored from a development build) does not stretch the list either.
+    assert archive._conn is not None
+    archive._conn.execute(
+        "UPDATE charges SET stopped_ts = ? WHERE charge_id = 4", (utc(1999, 6, 1, 9).timestamp(),)
+    )
     # The list starts at the oldest plausible session, not in 1999 or year 1.
     assert available_months(archive, CPH, NOW) == ["2026-11"]
+    # The undated 1999 charge and the stored 1999 stop belong to no month.
+    snapshot = build_snapshot(archive, CPH, NOW, timedelta(hours=6))
+    assert snapshot.unplaced_charges == 2
     _name, data = export_csv(
         archive, tz=CPH, now=NOW, stale_after=timedelta(hours=6), month=None, dialect="standard"
     )

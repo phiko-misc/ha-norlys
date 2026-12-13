@@ -55,6 +55,12 @@ _LOGGER = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 FREEZE_MAX_SECONDS = 30 * 60
+# After FREEZE_MAX_SECONDS, writes stay paused only while Home Assistant's backup
+# manager reports a backup; it is asked again this often.
+FREEZE_POLL_SECONDS = 60
+# Writes resume after this long even if the backup manager still reports a
+# backup (e.g. a Supervisor backup whose end never arrives).
+FREEZE_ABSOLUTE_MAX_SECONDS = 6 * 60 * 60
 # Charges this close to a window edge are not flagged as missing: the
 # neighbouring window covers them and API timestamp precision is seconds.
 MISSING_EDGE_MARGIN_SECONDS = 1.0
@@ -131,16 +137,14 @@ def _writer[**P, R](func: Callable[P, R]) -> Callable[P, R]:
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
         self = args[0]
         _assert_not_in_event_loop()
-        deadline = time.monotonic() + FREEZE_MAX_SECONDS
+        deadline = self._frozen_since + FREEZE_MAX_SECONDS  # type: ignore[attr-defined]
         while True:
             remaining = max(0.0, deadline - time.monotonic())
             if not self._writes_allowed.wait(timeout=remaining):  # type: ignore[attr-defined]
-                if self._backup_still_running():  # type: ignore[attr-defined]
-                    # A long backup that Home Assistant still reports as running.
-                    deadline = time.monotonic() + FREEZE_MAX_SECONDS
+                next_deadline = self._keep_frozen_until()  # type: ignore[attr-defined]
+                if next_deadline is not None:
+                    deadline = next_deadline
                     continue
-                _LOGGER.warning("Archive writes were frozen for too long; resuming")
-                self._writes_allowed.set()  # type: ignore[attr-defined]
             with self._lock:  # type: ignore[attr-defined]
                 if not self._writes_allowed.is_set():  # type: ignore[attr-defined]
                     continue  # a backup froze writes between the gate and the lock
@@ -492,6 +496,8 @@ class Archive:
         self._writes_allowed = threading.Event()
         self._writes_allowed.set()
         self._still_frozen: Callable[[], bool] | None = None
+        self._frozen_since = time.monotonic()
+        self._freeze_warned = False
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -599,10 +605,13 @@ class Archive:
 
         Writes resume on their own after FREEZE_MAX_SECONDS unless
         ``still_frozen`` (called from the writing thread) reports that the
-        backup is still running.
+        backup is still running, and after FREEZE_ABSOLUTE_MAX_SECONDS in any
+        case.
         """
         _assert_not_in_event_loop()
         self._still_frozen = still_frozen
+        self._frozen_since = time.monotonic()
+        self._freeze_warned = False
         self._writes_allowed.clear()
         with self._lock:
             pass
@@ -611,6 +620,43 @@ class Archive:
         """Allow writes again."""
         self._still_frozen = None
         self._writes_allowed.set()
+
+    def _keep_frozen_until(self) -> float | None:
+        """Called by a writer whose wait ran out. Blocking (writer thread).
+
+        Return the time until which the writer waits again, or None once
+        writes are allowed (they are resumed here if the freeze has lasted
+        too long).
+        """
+        now = time.monotonic()
+        frozen_for = now - self._frozen_since
+        if self._writes_allowed.is_set():
+            return None
+        if frozen_for < FREEZE_MAX_SECONDS:
+            # The writer read the start of an earlier freeze.
+            return self._frozen_since + FREEZE_MAX_SECONDS
+        if frozen_for < FREEZE_ABSOLUTE_MAX_SECONDS and self._backup_still_running():
+            if not self._freeze_warned:
+                self._freeze_warned = True
+                _LOGGER.warning(
+                    "Archive writes have been paused for %d minutes while Home Assistant "
+                    "creates a backup; they resume when it ends, after %d hours at most",
+                    frozen_for // 60,
+                    FREEZE_ABSOLUTE_MAX_SECONDS // 3600,
+                )
+            return min(
+                now + FREEZE_POLL_SECONDS, self._frozen_since + FREEZE_ABSOLUTE_MAX_SECONDS
+            )
+        if frozen_for >= FREEZE_ABSOLUTE_MAX_SECONDS:
+            _LOGGER.warning(
+                "Archive writes were paused for %d hours for a backup that has not ended; "
+                "resuming",
+                FREEZE_ABSOLUTE_MAX_SECONDS // 3600,
+            )
+        else:
+            _LOGGER.warning("Archive writes were frozen for too long; resuming")
+        self._writes_allowed.set()
+        return None
 
     def _backup_still_running(self) -> bool:
         check = self._still_frozen
@@ -985,14 +1031,38 @@ class Archive:
         return [_row_to_stored(row) for row in rows]
 
     @_reader
-    def latest_stopped_charge(self) -> StoredCharge | None:
-        """The most recently stopped charge."""
+    def latest_stopped_charge(self, before: datetime | None = None) -> StoredCharge | None:
+        """The most recently stopped charge (stopped before ``before``, if given)."""
         assert self._conn is not None
+        limit = before.timestamp() if before is not None else None
         row = self._conn.execute(
             f"SELECT {_CHARGE_COLUMNS} FROM charges WHERE stopped_ts IS NOT NULL "
-            "ORDER BY stopped_ts DESC, charge_id DESC LIMIT 1"
+            "AND (? IS NULL OR stopped_ts < ?) "
+            "ORDER BY stopped_ts DESC, charge_id DESC LIMIT 1",
+            (limit, limit),
         ).fetchone()
         return _row_to_stored(row) if row else None
+
+    @_reader
+    def unplaced_count(self, not_before: datetime, before: datetime) -> int:
+        """Number of charges that belong to no month in [not_before, before).
+
+        These are charges whose attribution time (stoppedAt, or startedAt or
+        createdAt for a completed charge without stoppedAt) lies outside the
+        range, and completed charges without any usable time.
+        """
+        assert self._conn is not None
+        lo, hi = not_before.timestamp(), before.timestamp()
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM charges WHERE "
+            "(stopped_ts IS NOT NULL AND (stopped_ts < ? OR stopped_ts >= ?)) "
+            "OR (stopped_ts IS NULL AND state = ? AND ("
+            "COALESCE(started_ts, created_ts) IS NULL "
+            "OR COALESCE(started_ts, created_ts) < ? "
+            "OR COALESCE(started_ts, created_ts) >= ?))",
+            (lo, hi, FINAL_STATE, lo, hi),
+        ).fetchone()
+        return int(row[0])
 
     @_reader
     def open_check_candidates(

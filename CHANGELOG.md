@@ -26,7 +26,8 @@ Første version.
 
 - En backup, der begynder midt i opstarten, kan ikke længere få arkivet åbnet eller skrevet;
   opstarten prøves igen bagefter. Lange backups respekteres, så længe Home Assistants
-  backup-manager melder dem i gang; ellers genoptages arbejdet efter 30 minutter.
+  backup-manager melder dem i gang (med en advarsel i loggen); ellers genoptages arbejdet efter
+  30 minutter, og under alle omstændigheder efter 6 timer.
 - Uventede fejl stopper ikke længere baggrundsjobbene; de logges og prøves igen med stigende
   ventetid.
 - Låst arkiv, fuld disk og I/O-fejl ved åbning giver automatisk genforsøg i stedet for fejl.
@@ -35,10 +36,16 @@ Første version.
 - En fuld kontrol med ulæselige måneder registreres ikke som gennemført; dens job slettes ikke,
   mens den kører.
 - Knappen og tjenesten til fuld kontrol er kun for administratorer og automatiseringer.
-- Månedsinput accepterer årene 2000–2099 med almindelige cifre; tidsstempler, der ikke kan
-  omregnes til lokal tid, regnes som ukendte,
-  og ladninger før år 2000 forlænger ikke månedslisten.
+- Månedsinput accepterer årene 2000–2099 med almindelige cifre. Tidsstempler uden for
+  2000–2099 (fx `1970-01-01`) regnes som ukendte, så ladningen henføres efter starttid og
+  markeres i stedet for at forsvinde. Ladninger, der ikke kan placeres i nogen måned, tælles og
+  vises som advarsel.
+- Id'er med andre tegn end almindelige cifre eller uden for 64-bit-området regnes som ugyldige
+  i stedet for at stoppe synkroniseringen.
 - Datakvalitetsproblemer gør en måned mindst *Foreløbig*; ukendt status regnes som ikke afsluttet.
 - CSV-felter neutraliseres også mod formler inde i feltet.
 - Opstarten venter højst 20 sekunder på Monta; en afbrudt synkronisering fortsætter straks
-  derefter i baggrunden i stedet for ved næste interval.
+  derefter i baggrunden i stedet for ved næste interval, uden at Home Assistants opstart venter
+  på den.
+- En synkronisering, der lige var endt med en netværks- eller API-fejl, logges ikke som fejl
+  ved unload; kun uventede fejl gør.

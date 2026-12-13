@@ -150,8 +150,11 @@ class NorlysCoordinator(DataUpdateCoordinator[NorlysData]):
         await super().async_config_entry_first_refresh()
         if self._resync_after_setup and not self._closing:
             self._resync_after_setup = False
+            # async_refresh runs inside this background task. Going through
+            # async_request_refresh would start the refresh as an ordinary
+            # task that Home Assistant's startup waits for.
             self.config_entry.async_create_background_task(
-                self.hass, self.async_request_refresh(), f"{DOMAIN} sync after setup"
+                self.hass, self.async_refresh(), f"{DOMAIN} sync after setup"
             )
 
     async def _async_sync_once(self) -> None:
@@ -318,5 +321,11 @@ class NorlysCoordinator(DataUpdateCoordinator[NorlysData]):
         for task in tasks:
             # Retrieve the result so a task that had already failed is not
             # reported as "exception was never retrieved".
-            if not task.cancelled() and (err := task.exception()) is not None:
+            if task.cancelled() or (err := task.exception()) is None:
+                continue
+            if isinstance(err, (MontaError, TimeoutError)):
+                # A sync that ended normally with a network or API error just
+                # before the unload; _async_update_data had not seen it yet.
+                _LOGGER.debug("Task %s ended with %r before unload", task.get_name(), err)
+            else:
                 _LOGGER.error("Task %s had stopped unexpectedly", task.get_name(), exc_info=err)

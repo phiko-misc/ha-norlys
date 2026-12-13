@@ -55,6 +55,8 @@ const STRINGS = {
     full_check_running: "Fuld kontrol i gang: {remaining} af {total} måneder tilbage",
     full_check_failed: "Seneste fulde kontrol kunne ikke læse {months} konsistent. Ny kontrol: {date}.",
     import_skipped: "Importen kunne ikke læse {months} konsistent; måneden prøves igen senere.",
+    unplaced:
+      "{count} ladning(er) i arkivet har intet brugbart tidspunkt eller et tidspunkt efter denne måned og indgår ikke i nogen måned.",
     export_csv: "Eksportér CSV",
     export_excel: "CSV til dansk Excel",
     export_all: "Hele historikken",
@@ -174,6 +176,8 @@ const STRINGS = {
     full_check_running: "Full check running: {remaining} of {total} months left",
     full_check_failed: "The last full check could not read {months} consistently. Next check: {date}.",
     import_skipped: "The import could not read {months} consistently; the month is retried later.",
+    unplaced:
+      "{count} charge(s) in the archive have no usable time or a time after this month and are not part of any month.",
     export_csv: "Export CSV",
     export_excel: "CSV for Danish Excel",
     export_all: "Whole history",
@@ -710,6 +714,7 @@ class NorlysPublicChargingPanel extends HTMLElement {
           })
         : "",
       skippedMonths.length ? this._t("import_skipped", { months: skippedMonths.join(", ") }) : "",
+      o.unplaced_charges ? this._t("unplaced", { count: o.unplaced_charges }) : "",
     ]
       .filter(Boolean)
       .map((text) => `<p class="badge warn">${esc(text)}</p>`)

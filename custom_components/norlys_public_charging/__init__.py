@@ -38,6 +38,7 @@ from homeassistant.util.hass_dict import HassKey
 
 from .api import MontaAuthError, MontaClient, MontaError, TokenState
 from .archive import (
+    FREEZE_ABSOLUTE_MAX_SECONDS,
     FREEZE_MAX_SECONDS,
     Archive,
     ArchiveAccountMismatchError,
@@ -130,19 +131,30 @@ def backup_active(hass: HomeAssistant) -> bool:
     """Return True while Home Assistant makes a backup.
 
     If the end of a backup is never reported, the flag expires after the same
-    time after which archive writes resume on their own, unless the backup
-    manager still reports that it is creating a backup.
+    time after which archive writes resume on their own: after
+    FREEZE_MAX_SECONDS unless the backup manager still reports that it is
+    creating a backup, and after FREEZE_ABSOLUTE_MAX_SECONDS in any case.
     """
     started = hass.data.get(DATA_BACKUP_ACTIVE)
     if started is None:
         return False
-    if time.monotonic() - started < FREEZE_MAX_SECONDS or backup_still_running(hass):
+    elapsed = time.monotonic() - started
+    if elapsed < FREEZE_MAX_SECONDS:
         return True
-    _LOGGER.warning(
-        "A backup started more than %d minutes ago and its end was not reported; "
-        "archive access resumes",
-        FREEZE_MAX_SECONDS // 60,
-    )
+    if elapsed < FREEZE_ABSOLUTE_MAX_SECONDS and backup_still_running(hass):
+        return True
+    if elapsed >= FREEZE_ABSOLUTE_MAX_SECONDS:
+        _LOGGER.warning(
+            "A backup started more than %d hours ago and has not ended; "
+            "archive access resumes",
+            FREEZE_ABSOLUTE_MAX_SECONDS // 3600,
+        )
+    else:
+        _LOGGER.warning(
+            "A backup started more than %d minutes ago and its end was not reported; "
+            "archive access resumes",
+            FREEZE_MAX_SECONDS // 60,
+        )
     hass.data.pop(DATA_BACKUP_ACTIVE, None)
     return False
 

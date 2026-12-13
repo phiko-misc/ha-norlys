@@ -25,8 +25,12 @@ from custom_components.norlys_public_charging import (
     client_fingerprint,
     token_store,
 )
-from custom_components.norlys_public_charging.api import MontaClient
-from custom_components.norlys_public_charging.archive import FREEZE_MAX_SECONDS, Archive
+from custom_components.norlys_public_charging.api import MontaClient, MontaConnectionError
+from custom_components.norlys_public_charging.archive import (
+    FREEZE_ABSOLUTE_MAX_SECONDS,
+    FREEZE_MAX_SECONDS,
+    Archive,
+)
 from custom_components.norlys_public_charging.backup import (
     async_post_backup,
     async_pre_backup,
@@ -376,24 +380,34 @@ async def test_sync_cut_short_during_setup_continues_after_setup(
     hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta,
     fast_limiter: None,
 ) -> None:
-    gate = asyncio.Event()
+    first_gate = asyncio.Event()
+    follow_up_gate = asyncio.Event()
     original = SyncEngine.async_rolling_sync
     calls = 0
 
-    async def slow_first_sync(self: SyncEngine) -> Any:
+    async def slow_sync(self: SyncEngine) -> Any:
         nonlocal calls
         calls += 1
-        if calls == 1:
-            await gate.wait()  # e.g. the request budget was used up by a new login
+        # e.g. the request budget was used up by a new login
+        await (first_gate if calls == 1 else follow_up_gate).wait()
         return await original(self)
 
     with (
-        patch.object(SyncEngine, "async_rolling_sync", slow_first_sync),
+        patch.object(SyncEngine, "async_rolling_sync", slow_sync),
         patch(f"{COORDINATOR}.FIRST_REFRESH_SYNC_TIMEOUT", 0.05),
     ):
-        runtime = await setup_entry(hass, config_entry)
+        config_entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(config_entry.entry_id)
         assert config_entry.state is ConfigEntryState.LOADED  # setup did not wait
+        runtime = config_entry.runtime_data
+        # The follow-up sync is a background task: Home Assistant's startup
+        # (which waits like async_block_till_done) does not wait for it.
+        async with asyncio.timeout(5):
+            await hass.async_block_till_done()
+        assert calls == 2
+        assert runtime.engine.status.last_success is None
         # The sync continues right away, not only at the next poll.
+        follow_up_gate.set()
         for _ in range(200):
             if runtime.engine.status.last_success is not None:
                 break
@@ -424,6 +438,22 @@ async def test_long_backup_that_is_still_running_keeps_setup_waiting(
     assert await hass.config_entries.async_unload(config_entry.entry_id)
 
 
+async def test_backup_that_never_ends_stops_blocking_setup_after_the_limit(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta,
+    fast_limiter: None, caplog: pytest.LogCaptureFixture,
+) -> None:
+    config_entry.add_to_hass(hass)
+    # The backup manager keeps reporting a backup that started hours ago.
+    hass.data[DATA_BACKUP_ACTIVE] = time.monotonic() - FREEZE_ABSOLUTE_MAX_SECONDS - 1
+    with patch(f"{INTEGRATION}.backup_still_running", return_value=True):
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+    assert config_entry.state is ConfigEntryState.LOADED
+    assert DATA_BACKUP_ACTIVE not in hass.data
+    assert "has not ended; archive access resumes" in caplog.text
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
 @pytest.mark.parametrize(
     ("manager", "expected"),
     [
@@ -438,6 +468,31 @@ async def test_backup_state_comes_from_the_backup_manager(
     kwargs = {"side_effect": manager} if isinstance(manager, Exception) else {"return_value": manager}
     with patch("homeassistant.components.backup.async_get_manager", **kwargs):
         assert backup_still_running(hass) is expected
+
+
+async def test_sync_that_just_failed_normally_is_not_an_error_at_unload(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta,
+    fast_limiter: None, caplog: pytest.LogCaptureFixture,
+) -> None:
+    runtime = await setup_entry(hass, config_entry)
+    coordinator = runtime.coordinator
+
+    async def fail(err: Exception) -> None:
+        raise err
+
+    # Sync tasks that ended just before the unload, before the coordinator
+    # looked at them: two ordinary outcomes and one real crash.
+    tasks = [
+        hass.async_create_background_task(fail(err), f"sync {i}")
+        for i, err in enumerate(
+            (MontaConnectionError("offline"), TimeoutError(), RuntimeError("bug"))
+        )
+    ]
+    await asyncio.wait(tasks)
+    coordinator._sync_tasks.update(tasks)
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert [r.getMessage() for r in errors] == ["Task sync 2 had stopped unexpectedly"]
 
 
 async def test_crashed_background_sync_is_reported_at_unload(

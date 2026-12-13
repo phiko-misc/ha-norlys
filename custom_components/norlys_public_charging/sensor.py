@@ -132,6 +132,7 @@ def _import_attrs(data: NorlysData) -> dict[str, Any]:
         "import_skipped_months": list(progress.import_skipped_windows),
         "failed_jobs": progress.failed_jobs,
         "sessions_in_archive": data.snapshot.counts.get("total"),
+        "sessions_without_month": data.snapshot.unplaced_charges,
     }
 
 

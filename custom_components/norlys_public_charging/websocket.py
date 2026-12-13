@@ -169,6 +169,7 @@ async def ws_overview(
             "current": serialize_month(data.snapshot.current),
             "previous": serialize_month(data.snapshot.previous),
             "active_charges": data.snapshot.active_charges,
+            "unplaced_charges": data.snapshot.unplaced_charges,
             "sync": {
                 "stale": data.stale,
                 "last_success": _iso(data.last_success),

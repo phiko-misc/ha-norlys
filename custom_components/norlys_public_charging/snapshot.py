@@ -16,6 +16,7 @@ from .billing import (
     ISSUE_MISSING_FROM_API,
     ISSUE_OPEN_SESSIONS,
     ISSUE_SYNC_INCOMPLETE,
+    MIN_MONTH,
     BillingSession,
     EnergySurcharge,
     MonthExtras,
@@ -159,6 +160,9 @@ class Snapshot:
     has_terms: bool
     month_start: datetime
     surcharge_months: list[str] = field(default_factory=list)
+    # Charges that belong to no month that can be shown (no usable time, or a
+    # time after the current month).
+    unplaced_charges: int = 0
 
 
 def build_snapshot(
@@ -178,18 +182,20 @@ def build_snapshot(
         archive, previous_month, tz=tz, now=now, settings=settings, windows=windows,
         meta=meta, stale_after=stale_after,
     )
+    month_start, month_end = month_bounds_utc(month, tz)
     return Snapshot(
         generated_at=now,
         month=month,
         current=current.result,
         previous_month=previous_month,
         previous=previous.result,
-        last_charge=archive.latest_stopped_charge(),
+        last_charge=archive.latest_stopped_charge(before=month_end),
         active_charges=len(archive.active_charges()),
         meta=meta,
         counts=archive.counts(),
         current_terms=terms_for_month(settings.terms, month),
         has_terms=bool(settings.terms),
-        month_start=month_bounds_utc(month, tz)[0],
+        month_start=month_start,
         surcharge_months=sorted(settings.surcharges),
+        unplaced_charges=archive.unplaced_count(month_bounds_utc(MIN_MONTH, tz)[0], month_end),
     )

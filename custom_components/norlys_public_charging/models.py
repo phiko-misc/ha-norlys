@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 import hashlib
 import json
+import re
 from typing import Any
 
 from .billing import BillingSession, to_decimal
@@ -33,10 +34,13 @@ def account_key_for(user_id: int) -> str:
     return digest[:20]
 
 
-# Timestamps outside these years are treated as unknown: they cannot be
-# converted to every local time zone or grouped into a month.
-MIN_PLAUSIBLE_YEAR = 1000
-MAX_PLAUSIBLE_YEAR = 9998
+# Timestamps outside [PLAUSIBLE_FROM, PLAUSIBLE_UNTIL) are treated as unknown
+# (e.g. the sentinels 1970-01-01 and 9999-12-31). In every time zone the range
+# lies inside the months that can be shown and entered (2000-01 to 2099-12), so
+# a charge is never attributed to a month that cannot be shown; a charge whose
+# stop time is unknown is attributed by its start time and flagged instead.
+PLAUSIBLE_FROM = datetime(2000, 1, 2, tzinfo=UTC)
+PLAUSIBLE_UNTIL = datetime(2099, 12, 31, tzinfo=UTC)
 
 
 def parse_datetime(value: Any) -> datetime | None:
@@ -55,8 +59,7 @@ def parse_datetime(value: Any) -> datetime | None:
     except (ValueError, OverflowError):
         # e.g. "0001-01-01T00:00:00+01:00" cannot be expressed in UTC.
         return None
-    if not MIN_PLAUSIBLE_YEAR <= result.year <= MAX_PLAUSIBLE_YEAR:
-        # Sentinels like 9999-12-31: no local time or month can be derived.
+    if not PLAUSIBLE_FROM <= result < PLAUSIBLE_UNTIL:
         return None
     return result
 
@@ -85,16 +88,34 @@ def _currency(payload: Mapping[str, Any]) -> str | None:
     return None
 
 
+# Integers the archive can store (SQLite INTEGER is a signed 64-bit value).
+_INT_MIN = -(2**63)
+_INT_MAX = 2**63 - 1
+# At most 19 digits: longer values are out of range anyway, and int() refuses
+# strings over 4300 digits.
+_ASCII_DIGITS_RE = re.compile(r"[0-9]{1,19}")
+
+
 def _int_or_none(value: Any) -> int | None:
+    """An integer, or None for anything else (never raises)."""
+    result: int | None = None
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
-        return value
-    if isinstance(value, str) and value.strip().isdigit():
-        return int(value.strip())
-    if isinstance(value, Decimal) and value == value.to_integral_value():
-        return int(value)
-    return None
+        result = value
+    elif isinstance(value, str) and _ASCII_DIGITS_RE.fullmatch(value.strip()):
+        # ASCII only: str.isdigit() also accepts "²" or "①", which int() rejects.
+        result = int(value.strip())
+    elif (
+        isinstance(value, Decimal)
+        and value.is_finite()
+        and value.adjusted() < 19  # no huge integers from e.g. "1E+999999"
+        and value == value.to_integral_value()
+    ):
+        result = int(value)
+    if result is None or not _INT_MIN <= result <= _INT_MAX:
+        return None
+    return result
 
 
 def _short_text(value: Any, limit: int = 200) -> str | None:

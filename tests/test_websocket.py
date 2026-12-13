@@ -103,6 +103,7 @@ async def test_months_and_sessions_are_bounded(
     assert overview["settings"]["terms"][0]["included_kwh"] == "250"
     assert overview["settings"]["surcharges"][0]["status"] == "published"
     assert overview["limits"] == {"months_page": 12, "sessions_page": 50}
+    assert overview["unplaced_charges"] == 0  # every fixture charge has a month
 
     result = await _call(client, type=f"{DOMAIN}/overview", entry_id="does-not-exist")
     assert result["error"]["code"] == "not_found"

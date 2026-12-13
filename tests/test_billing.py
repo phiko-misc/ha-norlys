@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -42,7 +43,11 @@ from custom_components.norlys_public_charging.billing import (
     to_decimal,
 )
 from custom_components.norlys_public_charging.history import _safe_text
-from custom_components.norlys_public_charging.models import parse_charge, parse_datetime
+from custom_components.norlys_public_charging.models import (
+    InvalidChargeError,
+    parse_charge,
+    parse_datetime,
+)
 
 from .fake_monta import make_charge
 from .helpers import CPH, load_november, november_sessions, plan, surcharge, utc
@@ -504,6 +509,13 @@ def test_last_month_a_user_can_enter_still_has_bounds() -> None:
         "9999-12-31T23:59:59-01:00",
         "9999-12-31T23:59:59Z",  # valid in UTC, but not in Danish time
         "0999-06-01T00:00:00Z",
+        # Convertible, but outside every month that can be shown:
+        "1970-01-01T00:00:00Z",
+        "1999-12-31T23:59:59Z",
+        "2000-01-01T23:59:59Z",
+        "2099-12-31T00:00:00Z",
+        "2999-01-01T00:00:00Z",
+        "9998-06-01T00:00:00Z",
         "not a date",
         "",
     ],
@@ -513,6 +525,38 @@ def test_timestamps_outside_the_utc_range_are_unknown(value: str) -> None:
     payload = make_charge(1, created_at=utc(2026, 11, 5, 8))
     payload["stoppedAt"] = value
     assert parse_charge(payload).stopped_at is None
+
+
+@pytest.mark.parametrize(
+    "value", ["2000-01-02T00:00:00Z", "2099-12-30T23:59:59Z", "2026-11-05T09:00:00+01:00"]
+)
+def test_timestamps_inside_the_shown_months_are_kept(value: str) -> None:
+    parsed = parse_datetime(value)
+    assert parsed is not None
+    # In every time zone the time belongs to a month the panel can show.
+    for zone in ("Pacific/Kiritimati", "Etc/GMT+12", "Europe/Copenhagen"):
+        assert "2000-01" <= month_of(parsed, ZoneInfo(zone)) <= "2099-12"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["²", "①", "١٢", "-5", "1" * 5000, 2**63, Decimal("1E+999999"), Decimal("NaN"),
+     Decimal("sNaN"), Decimal("Infinity"), Decimal("1.5"), True],
+)
+def test_malformed_ids_are_unknown_and_never_raise(value: object) -> None:
+    payload = make_charge(1, created_at=utc(2026, 11, 5, 8))
+    payload["chargePointId"] = value
+    assert parse_charge(payload).charge_point_id is None
+    payload["id"] = value
+    with pytest.raises(InvalidChargeError):
+        parse_charge(payload)
+
+
+@pytest.mark.parametrize(("value", "expected"), [(" 42 ", 42), (Decimal("7.0"), 7), (2**63 - 1, 2**63 - 1)])
+def test_well_formed_ids_are_read(value: object, expected: int) -> None:
+    payload = make_charge(1, created_at=utc(2026, 11, 5, 8))
+    payload["id"] = value
+    assert parse_charge(payload).charge_id == expected
 
 
 def test_csv_local_time_never_overflows() -> None:

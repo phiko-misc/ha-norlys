@@ -207,10 +207,11 @@ eller 50 ladninger.
 
 - **Oversigt:** den aktuelle måned, synkroniseringsstatus og en månedstabel (12 pr. side).
   Advarsler viser måneder, som den fulde kontrol ikke kunne læse (med tidspunkt for næste
-  forsøg), og måneder, som importen sprang over.
+  forsøg), måneder, som importen sprang over, og antallet af ladninger, der ikke hører til nogen
+  måned.
 - **Måned:** månedsvælger, forrige/næste, beregningen for måneden og ladningerne (50 pr. side).
-  Månedslisten begynder ved den ældste ladning; tidsstempler før år 2000 regnes som
-  usandsynlige og forlænger ikke listen.
+  Månedslisten begynder ved den ældste ladning. Tidsstempler uden for årene 2000–2099 regnes
+  som ukendte (se [Beregningsmodel og forbehold](#beregningsmodel-og-forbehold)).
   Hver ladning viser fordelingen (Pakke, Delt, Overforbrug, 0 kWh, Ubestemt).
 - **Pakkedækning pr. ladning:** *Automatisk*, *Omfattet* eller *Ikke omfattet*. Brug *Ikke
   omfattet* til ladninger, som abonnementet ikke dækker, fx på andre operatørers ladere. De
@@ -234,8 +235,9 @@ decimalkomma og BOM):
   et af tegnene `=`, `+`, `-`, `@` følger efter `,`, `;`, tabulator eller linjeskift inde i
   feltet.
 - Filen indeholder ingen ladestander- eller adresseoplysninger.
-- *Hele historikken* omfatter de måneder, panelet viser. Ladninger med en stoptid før år 2000
-  (usandsynlige tidsstempler) bliver i arkivet, men kommer ikke med i eksporten.
+- *Hele historikken* omfatter de måneder, panelet viser. Ladninger, der ikke hører til nogen af
+  dem (se advarslen om ladninger uden måned i oversigten), bliver i arkivet, men kommer ikke
+  med i eksporten.
 
 ## Langtidsstatistik
 
@@ -259,7 +261,8 @@ eller ændringsmarkører.
   `createdAt`, side for side (højst 100 pr. side). Vinduet overlapper bevidst.
 - **Ved start af Home Assistant** venter integrationen højst 20 sekunder på Monta og viser
   ellers arkivets data. Synkroniseringen fortsætter så i baggrunden med det samme, fx når et
-  nyt login har brugt minuttets forespørgselsbudget.
+  nyt login har brugt minuttets forespørgselsbudget. Home Assistants opstart venter ikke på
+  denne fortsættelse.
 - **Første import:** Ældre måneder hentes én ad gangen i baggrunden. Importen genoptages efter
   en genstart, og hver måned gemmes i én samlet transaktion.
 - **Kontroller:** Siderne kontrolleres mod `meta` (sideantal, antal poster og dubletter). Ved
@@ -335,8 +338,12 @@ offentliggjort): 29 ladninger, heraf 23 med energi og 6 med 0 kWh, i alt 482,72 
   Datakvalitetsproblemer (ukendt energi, manglende eller negativ pris, anden valuta, manglende
   stoptid) gør altid måneden mindst *Foreløbig*; en negativ pris bruges aldrig som et beløb.
   En ladning uden kendt status regnes som ikke afsluttet. En pris på præcis 0 kræver ingen
-  valuta. Tidsstempler, der ikke kan omregnes til lokal tid (fx `9999-12-31`), regnes som
-  ukendte.
+  valuta. Tidsstempler uden for årene 2000–2099 (fx `1970-01-01` eller `9999-12-31`) regnes
+  som ukendte. En afsluttet ladning med ukendt stoptid henføres efter starttid (eller
+  oprettelsestid) og gør måneden mindst *Foreløbig* (manglende stoptid). Ladninger, der ikke
+  kan henføres til nogen måned, der kan vises – uden noget brugbart tidspunkt eller med en
+  stoptid efter indeværende måned – tælles i oversigtens advarsel og i attributten
+  `sessions_without_month`; de indgår ikke i nogen beregning, før de kan placeres.
   Ladninger med 0 kWh bevares; positiv energi tæller med, også hvis ladningen stoppede med en
   fejl.
 
@@ -358,12 +365,13 @@ ikke af en ældre version; integrationen fejler i så fald synligt i stedet for 
 - **Backup:** Arkivet ligger i konfigurationsmappen og kommer derfor med i Home Assistants
   almindelige backups. Mens en backup tages, holder integrationen skrivninger tilbage, så
   filen er konsistent. En integration, der startes under en backup, venter, til den er færdig;
-  det gælder også, når backuppen begynder midt i opstarten. Varer en backup mere end 30
-  minutter, ventes der, så længe Home Assistants backup-manager melder, at backuppen stadig
-  oprettes. Meldes afslutningen aldrig, og melder backup-manageren heller ikke længere en
-  igangværende backup (fx ved backups styret af Supervisor), genoptages skrivninger og opstart
-  efter 30 minutter. Unload venter ikke på backuppen; en tilbageholdt skrivning annulleres
-  helt, aldrig halvt.
+  det gælder også, når backuppen begynder midt i opstarten. Meldes afslutningen af backuppen
+  aldrig, genoptages skrivninger og opstart efter 30 minutter. Varer en backup længere, ventes
+  der, så længe Home Assistants backup-manager melder, at backuppen stadig oprettes; så spørges
+  der hvert minut, og en advarsel i loggen fortæller, at skrivninger venter. Efter 6 timer
+  genoptages skrivninger og opstart under alle omstændigheder (med en advarsel), fx hvis en
+  Supervisor-backup aldrig melder sin afslutning. Unload venter ikke på backuppen; en
+  tilbageholdt skrivning annulleres helt, aldrig halvt.
 - **Låst arkiv:** Er arkivfilen låst, disken fuld, eller sker der en I/O-fejl ved åbning, prøver
   Home Assistant opsætningen igen automatisk. En ulæselig fil giver en synlig fejl.
 - **Gendannelse:** Gendan en Home Assistant-backup som normalt. Alternativt: stop Home
@@ -450,7 +458,9 @@ endpoints. De dækker blandt andet:
 - adskilte konti, månedsskift og sommertid, manglende energitillæg
 - mange års historik med begrænset antal forespørgsler
 - at arkiv-I/O aldrig kører i event-loopet, og at unload ikke efterlader job
-- backup under opstart og drift, låst arkiv, pause efter 429 på tværs af genindlæsning
+- backup under opstart og drift (også en backup, der aldrig slutter), låst arkiv, pause efter
+  429 på tværs af genindlæsning, at Home Assistants opstart ikke venter på synkroniseringen
+- usandsynlige tidsstempler, ladninger uden måned og misdannede id'er
 - administratorkrav for tjeneste og knap, CSV-formelneutralisering og månedsgrænser
 
 GitHub Actions kører HACS-validering, hassfest og pytest
