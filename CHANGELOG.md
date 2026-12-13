@@ -37,3 +37,5 @@ Første version.
   og ladninger før år 2000 forlænger ikke månedslisten.
 - Datakvalitetsproblemer gør en måned mindst *Foreløbig*; ukendt status regnes som ikke afsluttet.
 - CSV-felter neutraliseres også mod formler inde i feltet.
+- Opstarten venter højst 20 sekunder på Monta; en afbrudt synkronisering fortsætter straks
+  derefter i baggrunden i stedet for ved næste interval.

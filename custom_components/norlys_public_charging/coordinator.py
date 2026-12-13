@@ -45,8 +45,10 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-# The first refresh runs during setup; do not let a slow API delay startup.
-FIRST_REFRESH_SYNC_TIMEOUT = 60.0
+# The first refresh runs during setup; do not let a slow API (or a request
+# budget used up by a new login) delay startup. A sync cut short this way
+# continues in the background right after setup, not at the next poll.
+FIRST_REFRESH_SYNC_TIMEOUT = 20.0
 PUBLISH_COOLDOWN = 5.0
 STATISTICS_COOLDOWN = 300.0
 
@@ -120,6 +122,7 @@ class NorlysCoordinator(DataUpdateCoordinator[NorlysData]):
         self.stale_after = stale_after
         self._closing = False
         self._first_done = False
+        self._resync_after_setup = False
         self._sync_tasks: set[asyncio.Task[None]] = set()
         self._stats_task: asyncio.Task[None] | None = None
         self._stats_rerun = False
@@ -141,6 +144,15 @@ class NorlysCoordinator(DataUpdateCoordinator[NorlysData]):
         )
 
     # -- update --------------------------------------------------------------------
+
+    async def async_config_entry_first_refresh(self) -> None:
+        """Refresh during setup; continue a sync the setup timeout cut short."""
+        await super().async_config_entry_first_refresh()
+        if self._resync_after_setup and not self._closing:
+            self._resync_after_setup = False
+            self.config_entry.async_create_background_task(
+                self.hass, self.async_request_refresh(), f"{DOMAIN} sync after setup"
+            )
 
     async def _async_sync_once(self) -> None:
         timeout = None if self._first_done else FIRST_REFRESH_SYNC_TIMEOUT
@@ -167,6 +179,7 @@ class NorlysCoordinator(DataUpdateCoordinator[NorlysData]):
                 self.hass, self._async_sync_once(), f"{DOMAIN} rolling sync"
             )
             self._sync_tasks.add(task)
+            first = not self._first_done
             try:
                 await asyncio.wait((task,))
             except asyncio.CancelledError:
@@ -185,6 +198,7 @@ class NorlysCoordinator(DataUpdateCoordinator[NorlysData]):
                 ) from err
             if isinstance(err, TimeoutError):
                 self.engine.status.last_error = "timeout"
+                self._resync_after_setup = first
                 _LOGGER.debug("Rolling sync timed out; showing archived data")
             elif isinstance(err, MontaError):
                 # Network problems, rate limiting and API errors: keep showing

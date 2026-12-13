@@ -255,6 +255,9 @@ eller ændringsmarkører.
 
 - **Løbende:** Hvert 15. minut hentes et vindue med forrige og indeværende måned efter
   `createdAt`, side for side (højst 100 pr. side). Vinduet overlapper bevidst.
+- **Ved start af Home Assistant** venter integrationen højst 20 sekunder på Monta og viser
+  ellers arkivets data. Synkroniseringen fortsætter så i baggrunden med det samme, fx når et
+  nyt login har brugt minuttets forespørgselsbudget.
 - **Første import:** Ældre måneder hentes én ad gangen i baggrunden. Importen genoptages efter
   en genstart, og hver måned gemmes i én samlet transaktion.
 - **Kontroller:** Siderne kontrolleres mod `meta` (sideantal, antal poster og dubletter). Ved

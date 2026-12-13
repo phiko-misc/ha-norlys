@@ -36,11 +36,14 @@ from custom_components.norlys_public_charging.const import (
     DOMAIN,
     SERVICE_REQUEST_FULL_CHECK,
 )
+from custom_components.norlys_public_charging.sync import SyncEngine
 
 from .common import entity_id, set_surcharge, setup_entry, wait_for_import
 from .fake_monta import CLIENT_ID, USER_ID, FakeMonta
 
 pytestmark = pytest.mark.usefixtures("copenhagen")
+
+COORDINATOR = "custom_components.norlys_public_charging.coordinator"
 
 
 async def test_waiting_request_blocks_neither_publish_nor_unload(
@@ -359,4 +362,36 @@ async def test_new_scan_interval_applies_to_the_next_poll(
     await hass.async_block_till_done()
     # (the coordinator adds a sub-second offset of its own)
     assert 119 * 60 < next_poll_in() <= 120 * 60 + 1
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+async def test_sync_cut_short_during_setup_continues_after_setup(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta,
+    fast_limiter: None,
+) -> None:
+    gate = asyncio.Event()
+    original = SyncEngine.async_rolling_sync
+    calls = 0
+
+    async def slow_first_sync(self: SyncEngine) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            await gate.wait()  # e.g. the request budget was used up by a new login
+        return await original(self)
+
+    with (
+        patch.object(SyncEngine, "async_rolling_sync", slow_first_sync),
+        patch(f"{COORDINATOR}.FIRST_REFRESH_SYNC_TIMEOUT", 0.05),
+    ):
+        runtime = await setup_entry(hass, config_entry)
+        assert config_entry.state is ConfigEntryState.LOADED  # setup did not wait
+        # The sync continues right away, not only at the next poll.
+        for _ in range(200):
+            if runtime.engine.status.last_success is not None:
+                break
+            await asyncio.sleep(0.01)
+    assert calls == 2
+    assert runtime.engine.status.last_success is not None
+    assert mock_session.count("/charges") >= 1
     assert await hass.config_entries.async_unload(config_entry.entry_id)
