@@ -42,7 +42,7 @@ from custom_components.norlys_public_charging.const import (
     DOMAIN,
     SERVICE_REQUEST_FULL_CHECK,
 )
-from custom_components.norlys_public_charging.sync import SyncEngine
+from custom_components.norlys_public_charging.sync import META_FULL_LAST, SyncEngine
 
 from .common import entity_id, set_surcharge, setup_entry, wait_for_import
 from .fake_monta import CLIENT_ID, USER_ID, FakeMonta
@@ -229,17 +229,27 @@ async def test_full_check_button_is_for_administrators(
     await wait_for_import(hass, runtime)
     button = entity_id(hass, "button", config_entry, "request_full_check")
     user = await _regular_user(hass)
-    with pytest.raises(Unauthorized):
+    engine = runtime.engine
+    with patch.object(
+        engine, "async_request_full_check", wraps=engine.async_request_full_check
+    ) as request:
+        with pytest.raises(Unauthorized):
+            await hass.services.async_call(
+                "button", "press", {"entity_id": button}, blocking=True,
+                context=Context(user_id=user.id),
+            )
+        request.assert_not_awaited()
+        assert not (await engine.async_progress()).full_check_requested
         await hass.services.async_call(
             "button", "press", {"entity_id": button}, blocking=True,
-            context=Context(user_id=user.id),
+            context=Context(user_id=hass_admin_user.id),
         )
-    assert not (await runtime.engine.async_progress()).full_check_requested
-    await hass.services.async_call(
-        "button", "press", {"entity_id": button}, blocking=True,
-        context=Context(user_id=hass_admin_user.id),
-    )
-    assert (await runtime.engine.async_progress()).full_check_requested
+        request.assert_awaited_once()
+    # The background worker may already have started (or even finished) the
+    # requested check by now.
+    progress = await engine.async_progress()
+    completed = await hass.async_add_executor_job(runtime.archive.get_meta, META_FULL_LAST)
+    assert progress.full_check_requested or progress.full_check_running or completed
     assert await hass.config_entries.async_unload(config_entry.entry_id)
 
 
