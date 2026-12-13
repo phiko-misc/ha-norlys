@@ -77,7 +77,12 @@ async def async_fetch_page(session: Any) -> str:
             SOURCE_URL,
             headers={"Accept": "text/html"},
             timeout=ClientTimeout(total=FETCH_TIMEOUT),
+            # Never follow a redirect: the target would be contacted before
+            # it could be checked.
+            allow_redirects=False,
         ) as resp:
+            if 300 <= resp.status < 400:
+                raise NorlysFetchError("redirected")
             if resp.status != 200:
                 raise NorlysFetchError(f"http_{resp.status}")
             final = urlparse(str(resp.url))

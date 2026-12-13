@@ -133,12 +133,13 @@ class FakeResponse:
 
 class _RequestContext:
     def __init__(self, server: FakeMonta, method: str, url: str, params: dict | None,
-                 json_body: dict | None, headers: dict | None) -> None:
+                 json_body: dict | None, headers: dict | None, allow_redirects: bool = True) -> None:
         self._server = server
         self._args = (method, url, params or {}, json_body, headers or {})
+        self._allow_redirects = allow_redirects
 
     async def __aenter__(self) -> FakeResponse:
-        return self._server.handle(*self._args)
+        return self._server.handle(*self._args, allow_redirects=self._allow_redirects)
 
     async def __aexit__(self, *exc: object) -> None:
         return None
@@ -178,6 +179,7 @@ class FakeMonta:
     norlys_status: int = 200
     norlys_url: str | None = None
     norlys_exception: BaseException | None = None
+    norlys_redirects_followed: int = 0
     norlys_requests: int = 0
 
     # -- test helpers ----------------------------------------------------------------
@@ -209,13 +211,14 @@ class FakeMonta:
     # -- aiohttp-like API --------------------------------------------------------------
 
     def request(self, method: str, url: str, *, params: dict | None = None, json: dict | None = None,
-                headers: dict | None = None, timeout: Any = None) -> _RequestContext:
-        return _RequestContext(self, method, url, params, json, headers)
+                headers: dict | None = None, timeout: Any = None,
+                allow_redirects: bool = True) -> _RequestContext:
+        return _RequestContext(self, method, url, params, json, headers, allow_redirects)
 
     # -- routing -----------------------------------------------------------------------
 
     def handle(self, method: str, url: str, params: dict[str, Any], json_body: dict | None,
-               headers: dict[str, str]) -> FakeResponse:
+               headers: dict[str, str], *, allow_redirects: bool = True) -> FakeResponse:
         if urlparse(url).hostname in ("norlys.dk", "www.norlys.dk"):
             # Not a Monta request: kept out of ``requests``.
             self.norlys_requests += 1
@@ -223,6 +226,11 @@ class FakeMonta:
                 raise self.norlys_exception
             if self.norlys_page is None:
                 return FakeResponse(404, text="not found", url=url)
+            if self.norlys_url is not None and not allow_redirects:
+                # ``norlys_url`` is where the page redirects to.
+                return FakeResponse(301, text="", url=url, headers={"Location": self.norlys_url})
+            if self.norlys_url is not None:
+                self.norlys_redirects_followed += 1
             return FakeResponse(
                 self.norlys_status, text=self.norlys_page, url=self.norlys_url or url,
                 headers={"Content-Type": "text/html; charset=utf-8"}, charset="utf-8",

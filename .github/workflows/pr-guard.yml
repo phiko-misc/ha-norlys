@@ -9,6 +9,9 @@ name: PR guard
 # runs code from the pull request; it only reads the list of changed files and
 # their diffs through the API, with a read-only token.
 #
+# Dependabot's pull requests are checked like anyone else's: a changed workflow
+# always needs the owner's approval.
+#
 # The owner clears a flagged pull request by approving it (the approval must be
 # for the latest commit) and then re-running this check.
 
@@ -44,6 +47,7 @@ jobs:
         shell: python3 {0}
         run: |
           import json, os, re, sys, urllib.request
+          from urllib.parse import urlsplit
 
           REPO, OWNER = os.environ["REPO"], os.environ["OWNER"]
           NUMBER, HEAD = os.environ["PR_NUMBER"], os.environ["HEAD_SHA"]
@@ -106,14 +110,20 @@ jobs:
               r"|pickle|marshal|base64|socket|ctypes|new\s+Function|document\.cookie"
               r"|localStorage|XMLHttpRequest|WebSocket\s*\()"
           )
-          URL = re.compile(r"(?:https?|wss?)://([A-Za-z0-9.-]+)")
+          # The whole URL, so that the real host is found also with user info
+          # ("https://norlys.dk@other.example") or a port.
+          URL = re.compile(r"""(?:https?|wss?)://[^\s"'`<>()\[\]{}]*""", re.IGNORECASE)
+
+          def host_of(url):
+              try:
+                  return (urlsplit(url).hostname or "").lower()
+              except ValueError:
+                  return ""
 
           findings = []
           for item in pages(f"pulls/{NUMBER}/files"):
               names = [item["filename"]] + ([item["previous_filename"]] if item.get("previous_filename") else [])
               for name in names:
-                  if AUTHOR == "dependabot[bot]" and name.startswith(".github/workflows/"):
-                      continue
                   if name.startswith(".github/") or name in PROTECTED:
                       findings.append(f"protected file: {safe(name)}")
               name = item["filename"]
@@ -127,9 +137,10 @@ jobs:
               for line in patch.splitlines():
                   if not line.startswith("+") or line.startswith("+++"):
                       continue
-                  for host in URL.findall(line):
-                      if host.lower() not in ALLOWED_HOSTS:
-                          findings.append(f"new network host in {safe(name)}: {safe(host)}")
+                  for url in URL.findall(line):
+                      host = host_of(url)
+                      if host not in ALLOWED_HOSTS:
+                          findings.append(f"new network host in {safe(name)}: {safe(host or url)}")
                   match = RISKY.search(line)
                   if match:
                       findings.append(f"risky call in {safe(name)}: {safe(match.group(0))}")

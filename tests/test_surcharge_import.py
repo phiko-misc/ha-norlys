@@ -301,6 +301,11 @@ async def test_a_page_that_cannot_be_read_changes_nothing(
             "network:redirected",
         ),
         (
+            # Even a redirect within norlys.dk is not followed.
+            lambda s: setattr(s, "norlys_url", "https://norlys.dk/anden-side/"),
+            "network:redirected",
+        ),
+        (
             lambda s: setattr(s, "norlys_exception", ClientConnectionError()),
             "network:ClientConnectionError",
         ),
@@ -323,6 +328,7 @@ async def test_fetch_problems_are_retried_with_a_growing_delay(
     importer = runtime.surcharge_importer
     assert importer.status.last_error == reason
     assert await _surcharges(hass, runtime) == {}
+    assert mock_session.norlys_redirects_followed == 0
     for attempt, delay in enumerate((1, 2, 4), start=1):
 
         async def scheduled() -> bool:

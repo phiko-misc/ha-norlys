@@ -164,18 +164,26 @@ def _pairs(rows: list[list[str]]) -> list[tuple[str, str]]:
 
 
 def _latest(cards: list[Any]) -> tuple[str, Decimal] | None:
-    """The month and rate of the "latest surcharge" card, if it can be read."""
+    """The month and rate of the "latest surcharge" card, if the page has one.
+
+    Other cards are ignored. Once the card is found, it must be readable: a
+    card that has changed shape rejects the page instead of skipping the check.
+    """
     for card in cards:
         try:
             properties = card["properties"]
-            if _normalize(str(properties["heading"])) != _LATEST_HEADING:
-                continue
+            heading = properties["heading"]
+        except (KeyError, TypeError):
+            continue
+        if _normalize(str(heading)) != _LATEST_HEADING:
+            continue
+        try:
             inner = properties["content"][0]["content"]["properties"]
             month = parse_month_label(str(inner["heading"]))
             text = re.sub(r"<[^>]+>", " ", str(inner["text"]))
             return month, parse_rate(text)
-        except (KeyError, IndexError, TypeError, NorlysPageError):
-            continue
+        except (KeyError, IndexError, TypeError, NorlysPageError) as err:
+            raise NorlysPageError("latest_unreadable") from err
     return None
 
 

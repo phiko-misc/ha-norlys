@@ -179,3 +179,26 @@ def test_a_table_that_may_belong_to_something_else_is_rejected(html: str) -> Non
     with pytest.raises(NorlysPageError) as err:
         parse_page(html, current_month="2026-12")
     assert err.value.reason == "table_layout"
+
+
+@pytest.mark.parametrize(
+    "latest",
+    [
+        ("Novembr 2026", "1,35 kr./kWh"),  # month no longer readable
+        ("November 2026", "1.35 kr./kWh"),  # decimal point instead of comma
+        ("November 2026", "ca. 1,35 kr./kWh"),  # extra words
+    ],
+)
+def test_an_unreadable_latest_surcharge_card_rejects_the_page(latest: tuple[str, str]) -> None:
+    with pytest.raises(NorlysPageError) as err:
+        parse_page(page(latest=latest), current_month="2026-12")
+    assert err.value.reason == "latest_unreadable"
+
+
+def test_an_unrelated_card_is_ignored() -> None:
+    other = (
+        "<section data-properties='{\"properties\": {\"heading\": \"Andet\", \"content\": []}}'>"
+        "</section>"
+    )
+    html = page().replace("<body>", "<body>" + other, 1)
+    assert parse_page(html, current_month="2026-12").rates == _expected()
