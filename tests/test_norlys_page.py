@@ -153,3 +153,29 @@ def test_a_published_current_month_is_accepted() -> None:
     )
     assert result.rates["2026-12"] == Decimal("0.80")
     assert result.latest_month == "2026-12"
+
+
+_OTHER_TABLE = (
+    "<table><tr><td>Okt. 2026</td><td>Sept. 2026</td></tr>"
+    "<tr><td>0,50 kr.</td><td>0,35 kr.</td></tr></table>"
+)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        # A sub-section with its own table before the real one.
+        page(before_table=f"<h3>Erhverv</h3><p>Tallene er ekskl. moms</p>{_OTHER_TABLE}"),
+        # The real table is no longer a table; a later section has one.
+        page(
+            table=False,
+            after=f"<h2>Gennemsnitlig spotpris</h2><p>Kr./kWh ekskl. moms</p>{_OTHER_TABLE}",
+        ),
+        # Extra text between the unit and the table.
+        page(before_table="<p>Satserne for erhverv står nedenfor</p>"),
+    ],
+)
+def test_a_table_that_may_belong_to_something_else_is_rejected(html: str) -> None:
+    with pytest.raises(NorlysPageError) as err:
+        parse_page(html, current_month="2026-12")
+    assert err.value.reason == "table_layout"

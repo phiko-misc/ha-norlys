@@ -75,6 +75,9 @@ def page(
     heading: str = "Energitillæg for tidligere måneder",
     unit: str = "Tallene er i kr./kWh inkl. moms",
     vertical: bool = False,
+    before_table: str = "",
+    table: bool = True,
+    after: str = "",
 ) -> str:
     """The page with the given (label, value) cells, newest first like Norlys."""
     rates = RATES_2026 if rates is None else rates
@@ -94,6 +97,12 @@ def page(
             f'<tr style="background-color: rgb(244, 242, 236);">\n{values}\n</tr>'
         )
     card = _card(*latest) if latest is not None else ""
+    table_html = (
+        "<div class='rte-table'><div class='rte-table-inner'><table border=\"1\">\n"
+        f"<tbody>\n{rows}\n</tbody>\n</table></div></div>"
+        if table
+        else '<section data-appname="surcharge-table"></section>'
+    )
     return f"""<!DOCTYPE html>
 <html lang="da"><head><title>Energitillæg</title>
 <script>var table = "<table><tr><td>Nov. 2030</td></tr></table>";</script>
@@ -107,12 +116,8 @@ def page(
 <h2 class="u-textCenter header-h2">{heading}</h2>
 <div class="Copy norlys-rte rte-wrapper">
 <p style="text-align: center;"><strong>{unit}</strong></p>
-<div class='rte-table'><div class='rte-table-inner'><table border="1">
-<tbody>
-{rows}
-</tbody>
-</table></div></div>
+{before_table}{table_html}
 </div></div>
 <p>Eksempel for november 2026: 200 kWh × 1,35 kr./kWh = 270 kr.</p>
-</body></html>
+{after}</body></html>
 """

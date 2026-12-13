@@ -382,6 +382,75 @@ async def test_at_most_one_request_a_day_across_restarts(
     assert await hass.config_entries.async_unload(config_entry.entry_id)
 
 
+async def test_differences_are_reported_again_after_a_restart(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta
+) -> None:
+    mock_session.norlys_page = page()
+    runtime = await setup_entry(hass, config_entry)
+    await set_surcharge(hass, runtime, "2026-10", "0.60")  # differs from Norlys
+    await _sync_options(hass, config_entry, True)
+    await _wait_attempts(hass, runtime, 1)
+    assert _issue(hass, ISSUE_MISMATCH, config_entry) is not None
+    # A restart drops notices that are not persistent; the reload brings it back
+    # from the stored rates, without a new request.
+    ir.async_delete_issue(hass, DOMAIN, f"{ISSUE_MISMATCH}_{config_entry.entry_id}")
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    runtime = config_entry.runtime_data
+
+    async def reported() -> bool:
+        return _issue(hass, ISSUE_MISMATCH, config_entry) is not None
+
+    await wait_until(hass, reported)
+    assert runtime.surcharge_importer.status.mismatches == {"2026-10": ("0.60", "0.62")}
+    assert mock_session.norlys_requests == 1
+    # Saving Norlys's rate clears it, also after the reload.
+    await set_surcharge(hass, runtime, "2026-10", "0.62")
+    await runtime.surcharge_importer.async_recheck()
+    assert _issue(hass, ISSUE_MISMATCH, config_entry) is None
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    "html", [page(), page(unit="Tallene er i kr./kWh ekskl. moms")], ids=["good", "bad"]
+)
+async def test_turning_the_import_off_during_a_fetch_changes_nothing(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta, html: str
+) -> None:
+    runtime = await setup_entry(hass, config_entry)  # the import is off
+    importer = runtime.surcharge_importer
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_fetch() -> str:
+        started.set()
+        await release.wait()
+        return html
+
+    importer._fetch = slow_fetch
+    importer.set_enabled(True)
+    await started.wait()
+    importer.set_enabled(False)
+    release.set()
+    await _wait_attempts(hass, runtime, 1)
+    assert await _surcharges(hass, runtime) == {}
+    assert _issue(hass, ISSUE_FAILED, config_entry) is None
+    assert importer.status.failures == 0
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+async def test_a_long_run_of_failures_keeps_a_daily_retry(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta
+) -> None:
+    runtime = await _setup_with_import(hass, config_entry, mock_session)
+    status = runtime.surcharge_importer.status
+    status.failures = 400  # more than a year of failed days
+    status.last_attempt = dt_util.utcnow()
+    assert runtime.surcharge_importer._seconds_until_due() == 24 * 3600
+    status.failures = 0
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
 async def test_removing_the_entry_removes_its_notices(
     hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta
 ) -> None:

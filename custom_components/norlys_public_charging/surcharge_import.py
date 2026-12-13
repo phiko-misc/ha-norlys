@@ -53,6 +53,9 @@ FETCH_TIMEOUT = 30  # seconds
 # Network failures in a row before a repair issue is raised (about 7 hours).
 NETWORK_FAILURES_BEFORE_ISSUE = 4
 META_LAST_SUCCESS = "surcharge_import_last_success"
+# Norlys's rates from the last successful import, so that a difference to an
+# entered rate is still reported after a restart.
+META_PUBLISHED = "surcharge_import_published"
 ISSUE_MISMATCH = "surcharge_mismatch"
 ISSUE_FAILED = "surcharge_import_failed"
 
@@ -204,6 +207,7 @@ class SurchargeImporter:
         except ArchiveClosedError:
             return
         self.status.last_success = parse_datetime(stored)
+        await self._async_restore_published()
         while not self._stopped:
             if not self.status.enabled:
                 # A wake-up while off must not turn into a busy loop; turning
@@ -241,7 +245,8 @@ class SurchargeImporter:
         if self._run_now:
             due = now
         elif self.status.failures:
-            backoff = min(RETRY_BASE * 2 ** (self.status.failures - 1), RETRY_MAX)
+            # Cap the exponent: after a month of failures 2**n would overflow.
+            backoff = min(RETRY_BASE * 2 ** min(self.status.failures - 1, 6), RETRY_MAX)
             assert self.status.last_attempt is not None
             due = self.status.last_attempt + backoff
         elif self.status.last_success is not None:
@@ -259,11 +264,19 @@ class SurchargeImporter:
             published = await self._hass.async_add_executor_job(
                 lambda: parse_page(html, current_month=month_of(now, self._tz))
             )
+            if not self.status.enabled or self._stopped:
+                return  # turned off while the page was fetched: change nothing
             result = await self._hass.async_add_executor_job(
                 self._archive.apply_published_surcharges, published.rates, SOURCE_URL, now
             )
             await self._hass.async_add_executor_job(
-                self._archive.set_meta, {META_LAST_SUCCESS: format_datetime(now)}
+                self._archive.set_meta,
+                {
+                    META_LAST_SUCCESS: format_datetime(now),
+                    META_PUBLISHED: {
+                        month: str(rate) for month, rate in sorted(published.rates.items())
+                    },
+                },
             )
         except asyncio.CancelledError:
             raise
@@ -300,7 +313,7 @@ class SurchargeImporter:
             self._on_change()
 
     def _failed(self, reason: str, *, page_error: bool, detail: str = "") -> None:
-        if self._stopped:
+        if self._stopped or not self.status.enabled:
             return
         self.status.failures += 1
         self.status.last_error = reason
@@ -327,6 +340,26 @@ class SurchargeImporter:
             )
 
     # -- mismatches ----------------------------------------------------------------
+
+    async def _async_restore_published(self) -> None:
+        """Load Norlys's last rates and report differences again after a restart."""
+        try:
+            raw = await self._hass.async_add_executor_job(
+                self._archive.get_meta, META_PUBLISHED
+            )
+        except ArchiveClosedError:
+            return
+        if not raw:
+            return
+        try:
+            self._published = {month: Decimal(rate) for month, rate in raw.items()}
+        except (ValueError, TypeError, AttributeError, ArithmeticError):
+            _LOGGER.debug("Ignoring unreadable stored energy surcharge rates")
+            return
+        try:
+            await self.async_recheck()
+        except ArchiveClosedError:
+            return
 
     async def async_recheck(self) -> None:
         """Compare the stored rates with the last published ones (no request)."""

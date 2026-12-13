@@ -30,6 +30,7 @@ MAX_RATE = Decimal(20)
 
 _HEADING = "energitillæg for tidligere måneder"
 _UNIT = "kr./kwh inkl. moms"
+_UNIT_SENTENCE = re.compile(r"(?:tallene er )?(?:i )?kr\./kwh inkl\. moms\.?")
 _LATEST_HEADING = "seneste energitillæg"
 
 _MONTHS: Mapping[str, int] = {
@@ -195,9 +196,14 @@ def parse_page(html: str, *, current_month: str) -> PublishedRates:
     )
     if table_at is None:
         raise NorlysPageError("table_missing")
-    between = " ".join(value for kind, value in items[start + 1 : table_at] if kind == "text")
-    if _UNIT not in between:
+    between = [value for kind, value in items[start + 1 : table_at] if kind == "text"]
+    if not any(_UNIT in value for value in between):
         raise NorlysPageError("unit_missing")
+    if len(between) != 1 or not _UNIT_SENTENCE.fullmatch(between[0]):
+        # Only the unit sentence may stand between the heading and its table;
+        # anything else (another heading, another unit, another section) could
+        # mean the table belongs to something else.
+        raise NorlysPageError("table_layout", "unexpected text between heading and table")
 
     rates: dict[str, Decimal] = {}
     order: list[str] = []
