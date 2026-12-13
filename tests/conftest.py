@@ -20,6 +20,7 @@ from custom_components.norlys_public_charging.const import (
     CONF_INITIAL_TERMS,
     CONF_PLAN_NAME,
     CONF_SUBSCRIPTION_DKK,
+    CONF_SURCHARGE_IMPORT,
     CONF_VALID_FROM,
     DOMAIN,
 )
@@ -116,7 +117,9 @@ def config_entry() -> MockConfigEntry:
         title="Norlys Charging",
         unique_id=account_key_for(USER_ID),
         data=entry_data(),
-        options={},
+        # The import from norlys.dk is on by default; tests that cover it
+        # turn it on themselves.
+        options={CONF_SURCHARGE_IMPORT: False},
     )
 
 

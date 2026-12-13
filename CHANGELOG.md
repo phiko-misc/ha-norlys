@@ -3,6 +3,26 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] – not released
+
+### Added
+
+- The energy surcharge is imported from Norlys's public page
+  (norlys.dk/kundeservice/opladning/energitillaeg) once a day; on by default, can be turned off
+  under *Synchronisation*. Empty months and budget estimates get Norlys's rate as *Published*,
+  imported rates follow corrections, and a month Norlys has not published yet stays without a
+  rate. A rate you saved yourself as *Published* is never changed; a difference is shown as a
+  repair notice. The page is only used if it matches the expected layout exactly; otherwise
+  nothing changes and a repair notice explains why. Network problems are retried with growing
+  pauses (at most 24 hours).
+- Diagnostics show the status of the import; the panel and the sensors show whether a rate was
+  imported (`rate_origin`).
+
+### Changed
+
+- Archive schema 4 records where each energy surcharge came from (entered or imported). The
+  archive is migrated automatically at startup, after a backup copy of the file, as before.
+
 ## [0.1.0] – 2026-12-13
 
 First version.

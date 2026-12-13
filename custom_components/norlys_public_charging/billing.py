@@ -28,6 +28,8 @@ import re
 from typing import Final
 from zoneinfo import ZoneInfo
 
+from .const import RATE_STATUS_PUBLISHED
+
 CURRENCY_DKK: Final = "DKK"
 ORE: Final = Decimal("0.01")
 ZERO: Final = Decimal(0)
@@ -190,6 +192,11 @@ def month_range(first: str, last: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+# Who set a month's energy surcharge rate.
+ORIGIN_MANUAL: Final = "manual"
+ORIGIN_NORLYS: Final = "norlys"
+
+
 @dataclass(frozen=True, slots=True)
 class BillingSession:
     """The subset of a charge record that the budget model uses."""
@@ -239,6 +246,25 @@ class EnergySurcharge:
     rate_dkk_per_kwh: Decimal
     status: str  # "published" | "budget"
     source: str | None = None
+    origin: str = ORIGIN_MANUAL  # who set the rate: the user or the import
+
+
+def surcharge_mismatches(
+    stored: Mapping[str, EnergySurcharge], published: Mapping[str, Decimal]
+) -> dict[str, tuple[Decimal, Decimal]]:
+    """Months whose rate entered as published differs from Norlys's.
+
+    Returns ``{month: (entered rate, Norlys's rate)}``. Such rates are never
+    overwritten by the import; they are only reported.
+    """
+    return {
+        month: (item.rate_dkk_per_kwh, published[month])
+        for month, item in sorted(stored.items())
+        if month in published
+        and item.origin == ORIGIN_MANUAL
+        and item.status == RATE_STATUS_PUBLISHED
+        and item.rate_dkk_per_kwh != published[month]
+    }
 
 
 @dataclass(frozen=True, slots=True)

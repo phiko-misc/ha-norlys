@@ -30,6 +30,7 @@ const STRINGS = {
   overage_price: "Calculated overage price",
   surcharge: "Energy surcharge",
   surcharge_rate: "rate",
+  surcharge_imported: "imported from norlys.dk",
   subscription: "Subscription",
   fees: "Fees",
   fees_none: "not stated",
@@ -515,7 +516,9 @@ class NorlysPublicChargingPanel extends HTMLElement {
         ? `${this._dkk(m.surcharge_dkk)} <span class="muted">(${esc(this._t("surcharge_rate"))} ${this._num(
             m.surcharge_rate,
             2
-          )} DKK/kWh, ${esc(this._t(`rate_status.${m.surcharge_status}`))})</span>`
+          )} DKK/kWh, ${esc(this._t(`rate_status.${m.surcharge_status}`))}${
+            m.surcharge_origin === "norlys" ? `, ${esc(this._t("surcharge_imported"))}` : ""
+          })</span>`
         : this._dkk(null);
     const invoiced =
       m.invoiced_dkk !== null

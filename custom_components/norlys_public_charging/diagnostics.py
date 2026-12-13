@@ -90,6 +90,11 @@ async def async_get_config_entry_diagnostics(
             "requests_background": status.requests_background,
         },
         "import": progress,
+        "surcharge_import": (
+            runtime.surcharge_importer.status.as_dict()
+            if runtime.surcharge_importer is not None
+            else None
+        ),
         "archive": archive_info,
         "current_month": _month(serialize_month(data.snapshot.current)),
         "previous_month": _month(serialize_month(data.snapshot.previous)),

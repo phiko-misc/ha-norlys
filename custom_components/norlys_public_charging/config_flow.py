@@ -41,7 +41,7 @@ from .api import (
     MontaServerError,
 )
 from .archive import Archive, ArchiveError, ArchiveVersionError
-from .billing import add_months, is_valid_month, month_of, to_decimal
+from .billing import ORIGIN_NORLYS, add_months, is_valid_month, month_of, to_decimal
 from .const import (
     CONF_ACCOUNT_KEY,
     CONF_CLIENT_ID,
@@ -66,6 +66,7 @@ from .const import (
     CONF_SOURCE,
     CONF_STALE_AFTER_HOURS,
     CONF_SUBSCRIPTION_DKK,
+    CONF_SURCHARGE_IMPORT,
     CONF_VALID_FROM,
     DEFAULT_FULL_CHECK_DAYS,
     DEFAULT_INCLUDED_KWH,
@@ -74,6 +75,7 @@ from .const import (
     DEFAULT_SCAN_INTERVAL_MINUTES,
     DEFAULT_STALE_AFTER_HOURS,
     DEFAULT_SUBSCRIPTION_DKK,
+    DEFAULT_SURCHARGE_IMPORT,
     DOMAIN,
     MAX_REQUESTS_PER_MINUTE,
     MAX_SCAN_INTERVAL_MINUTES,
@@ -509,7 +511,7 @@ class NorlysOptionsFlow(OptionsFlow):
                 await self.hass.async_add_executor_job(
                     runtime.archive.remove_surcharge, month, now
                 )
-                await runtime.coordinator.async_publish_now()
+                await self._async_surcharge_changed()
                 return self._finish()
             elif rate is None or rate < 0 or rate > 100:
                 errors[CONF_RATE] = "invalid_number"
@@ -521,11 +523,12 @@ class NorlysOptionsFlow(OptionsFlow):
                 await self.hass.async_add_executor_job(
                     runtime.archive.set_surcharge, month, rate, status, source, now
                 )
-                await runtime.coordinator.async_publish_now()
+                await self._async_surcharge_changed()
                 return self._finish()
         surcharges = await self.hass.async_add_executor_job(runtime.archive.list_surcharges)
         known = "\n".join(
-            f"- {item.month}: {_fmt(item.rate_dkk_per_kwh)} DKK/kWh ({item.status})"
+            f"- {item.month}: {_fmt(item.rate_dkk_per_kwh)} DKK/kWh ({item.status}"
+            f"{', imported from norlys.dk' if item.origin == ORIGIN_NORLYS else ''})"
             for item in sorted(surcharges.values(), key=lambda s: s.month)[-12:]
         ) or "–"
         schema = vol.Schema(
@@ -621,13 +624,21 @@ class NorlysOptionsFlow(OptionsFlow):
             description_placeholders={"known": known},
         )
 
+    async def _async_surcharge_changed(self) -> None:
+        runtime = self.config_entry.runtime_data
+        await runtime.coordinator.async_publish_now()
+        if runtime.surcharge_importer is not None:
+            # An entered rate may now agree (or no longer agree) with Norlys's.
+            await runtime.surcharge_importer.async_recheck()
+
     async def async_step_sync(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Polling and request budget."""
+        """Polling, request budget and the energy surcharge import."""
         if user_input is not None:
             options = dict(self.config_entry.options)
-            options.update({key: int(value) for key, value in user_input.items()})
+            for key, value in user_input.items():
+                options[key] = bool(value) if key == CONF_SURCHARGE_IMPORT else int(value)
             return self.async_create_entry(data=options)
         options = self.config_entry.options
 
@@ -659,6 +670,10 @@ class NorlysOptionsFlow(OptionsFlow):
                     CONF_FULL_CHECK_DAYS,
                     default=options.get(CONF_FULL_CHECK_DAYS, DEFAULT_FULL_CHECK_DAYS),
                 ): number(7, 365, "d"),
+                vol.Required(
+                    CONF_SURCHARGE_IMPORT,
+                    default=options.get(CONF_SURCHARGE_IMPORT, DEFAULT_SURCHARGE_IMPORT),
+                ): BooleanSelector(),
             }
         )
         return self.async_show_form(step_id="sync", data_schema=schema)

@@ -43,6 +43,8 @@ from .sync import META_LAST_SUCCESS, ImportProgress, SyncEngine
 if TYPE_CHECKING:
     from homeassistant.helpers.storage import Store
 
+    from .surcharge_import import SurchargeImporter
+
 _LOGGER = logging.getLogger(__name__)
 
 # The first refresh runs during setup; do not let a slow API (or a request
@@ -78,6 +80,8 @@ class NorlysRuntime:
     tz: ZoneInfo
     background_task: asyncio.Task[None] | None = None
     unsub_month_timer: Callable[[], None] | None = None
+    surcharge_importer: SurchargeImporter | None = None
+    surcharge_task: asyncio.Task[None] | None = None
 
 
 def compute_stale(

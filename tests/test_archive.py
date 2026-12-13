@@ -273,10 +273,18 @@ def test_migration_to_the_current_schema_keeps_windows_and_jobs(
             "item_count) VALUES ('2026-10', '2026-09-30T22:00:00+00:00', "
             "'2026-10-31T23:00:00+00:00', '2026-11-02T00:00:00+00:00', 1, 3)"
         )
+        arc._conn.execute(
+            "INSERT INTO energy_surcharges (month, rate_dkk_per_kwh, status, source, "
+            "updated_at) VALUES ('2026-10', '0.62', 'published', NULL, "
+            "'2026-11-02T00:00:00+00:00')"
+        )
         arc.close()
     upgraded = Archive(path, "acct1")
     upgraded.open()
-    assert upgraded.schema_version() == SCHEMA_VERSION == 3
+    assert upgraded.schema_version() == SCHEMA_VERSION == 4
+    # Every rate from before the import existed was entered by the user.
+    surcharge = upgraded.list_surcharges()["2026-10"]
+    assert surcharge.origin == "manual" and surcharge.rate_dkk_per_kwh == Decimal("0.62")
     window = upgraded.windows()["2026-10"]
     assert window.verified_closed and window.item_count == 3 and window.unreadable_items == 0
     assert window.unreadable_until is None and window.unreadable_from is None
@@ -327,7 +335,7 @@ def test_development_schema_2_archives_are_completed(
         arc.close()
     upgraded = Archive(path, "acct1")
     upgraded.open()
-    assert upgraded.schema_version() == 3
+    assert upgraded.schema_version() == SCHEMA_VERSION
     window = upgraded.windows()["2026-10"]
     assert window.unreadable_items == 1
     # The stored count's times are unknown: still open, and read again soon.

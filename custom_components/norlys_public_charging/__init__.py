@@ -64,11 +64,13 @@ from .const import (
     CONF_SCAN_INTERVAL_MINUTES,
     CONF_STALE_AFTER_HOURS,
     CONF_SUBSCRIPTION_DKK,
+    CONF_SURCHARGE_IMPORT,
     CONF_VALID_FROM,
     DEFAULT_FULL_CHECK_DAYS,
     DEFAULT_REQUESTS_PER_MINUTE,
     DEFAULT_SCAN_INTERVAL_MINUTES,
     DEFAULT_STALE_AFTER_HOURS,
+    DEFAULT_SURCHARGE_IMPORT,
     DOMAIN,
     MAX_REQUESTS_PER_MINUTE,
     MAX_SCAN_INTERVAL_MINUTES,
@@ -89,6 +91,11 @@ from .models import account_key_for
 from .ratelimit import RateLimiter
 from .services import async_setup_services
 from .statistics import async_export_statistics
+from .surcharge_import import (
+    SurchargeImporter,
+    async_delete_import_issues,
+    async_fetch_page,
+)
 from .sync import SyncEngine
 from .websocket import async_register_websocket_commands
 
@@ -221,6 +228,12 @@ def options_stale_after(options: dict[str, Any]) -> timedelta:
 def options_full_check_days(options: dict[str, Any]) -> int:
     """Days between automatic full checks."""
     return _clamp(options.get(CONF_FULL_CHECK_DAYS), 7, 365, DEFAULT_FULL_CHECK_DAYS)
+
+
+def options_surcharge_import(options: dict[str, Any]) -> bool:
+    """Whether the energy surcharge is imported from norlys.dk."""
+    value = options.get(CONF_SURCHARGE_IMPORT, DEFAULT_SURCHARGE_IMPORT)
+    return value if isinstance(value, bool) else DEFAULT_SURCHARGE_IMPORT
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -416,6 +429,16 @@ async def _async_setup_with_archive(
             await async_export_statistics(hass, archive, account_key)
 
         coordinator.on_statistics = _export_statistics
+        importer = SurchargeImporter(
+            hass,
+            archive,
+            tz,
+            entry_id=entry.entry_id,
+            entry_title=entry.title,
+            enabled=options_surcharge_import(options),
+            fetch=lambda: async_fetch_page(async_get_clientsession(hass)),
+            on_change=coordinator.async_schedule_publish,
+        )
         entry.runtime_data = NorlysRuntime(
             archive=archive,
             client=client,
@@ -424,6 +447,7 @@ async def _async_setup_with_archive(
             coordinator=coordinator,
             token_store=store,
             tz=tz,
+            surcharge_importer=importer,
         )
         await coordinator.async_config_entry_first_refresh()
     except BaseException:
@@ -438,6 +462,9 @@ async def _async_setup_with_archive(
     runtime.background_task = entry.async_create_background_task(
         hass, engine.async_run_background(), f"{DOMAIN} background sync"
     )
+    runtime.surcharge_task = entry.async_create_background_task(
+        hass, importer.async_run(), f"{DOMAIN} surcharge import"
+    )
     _schedule_month_rollover(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
@@ -446,6 +473,7 @@ async def _async_setup_with_archive(
         # Do not start new requests while Home Assistant shuts down; every
         # archive commit is atomic, so a stop at any point is safe.
         engine.stop()
+        importer.stop()
 
     entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_stop))
     await _async_register_panel(hass)
@@ -484,6 +512,8 @@ async def _async_update_listener(hass: HomeAssistant, entry: NorlysConfigEntry) 
     runtime.coordinator.stale_after = options_stale_after(options)
     runtime.engine.full_check_days = options_full_check_days(options)
     runtime.engine.wake()
+    if runtime.surcharge_importer is not None:
+        runtime.surcharge_importer.set_enabled(options_surcharge_import(options))
     runtime.coordinator.async_schedule_publish()
     if interval_changed:
         # The next poll was scheduled with the old interval; a refresh now
@@ -517,15 +547,21 @@ async def async_unload_entry(hass: HomeAssistant, entry: NorlysConfigEntry) -> b
         runtime.unsub_month_timer()
         runtime.unsub_month_timer = None
     runtime.engine.stop()
-    task = runtime.background_task
-    if task is not None:
+    if runtime.surcharge_importer is not None:
+        runtime.surcharge_importer.stop()
+    for task, name in (
+        (runtime.background_task, "background sync"),
+        (runtime.surcharge_task, "energy surcharge import"),
+    ):
+        if task is None:
+            continue
         if not task.done():
             task.cancel()
             # asyncio.wait does not re-raise the task's CancelledError, so our
             # own cancellation (if any) is not swallowed.
             await asyncio.wait((task,))
         if not task.cancelled() and (err := task.exception()) is not None:
-            _LOGGER.error("The background sync had stopped unexpectedly", exc_info=err)
+            _LOGGER.error("The %s had stopped unexpectedly", name, exc_info=err)
     await runtime.coordinator.async_close()
     # Executor jobs still running hold the archive lock; close() waits for them.
     await hass.async_add_executor_job(runtime.archive.close)
@@ -538,4 +574,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: NorlysConfigEntry) -> b
 async def async_remove_entry(hass: HomeAssistant, entry: NorlysConfigEntry) -> None:
     """Delete stored tokens. The charging archive is kept on purpose (see README)."""
     await token_store(hass, entry.entry_id).async_remove()
+    async_delete_import_issues(hass, entry.entry_id)
 

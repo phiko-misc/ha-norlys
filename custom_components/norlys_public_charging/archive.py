@@ -34,13 +34,17 @@ from typing import Any
 
 from .billing import (
     FINAL_STATE,
+    ORIGIN_MANUAL,
+    ORIGIN_NORLYS,
     EnergySurcharge,
     MonthExtras,
     PlanTerms,
     add_months,
     is_valid_month,
+    surcharge_mismatches,
     to_decimal,
 )
+from .const import RATE_STATUS_PUBLISHED
 from .models import (
     ChargeRecord,
     InvalidChargeError,
@@ -57,7 +61,7 @@ from .models import (
 
 _LOGGER = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 FREEZE_MAX_SECONDS = 30 * 60
 # After FREEZE_MAX_SECONDS, writes stay paused only while Home Assistant's backup
 # manager reports a backup; it is asked again this often.
@@ -296,6 +300,12 @@ MIGRATIONS: dict[int, tuple[str | Callable[[sqlite3.Connection], None], ...]] = 
     # The earliest and latest time those charges can be billed at. Development
     # builds of schema 2 may already have unreadable_until: add what is missing.
     3: (lambda conn: _add_unreadable_times(conn),),
+    # Who set a month's energy surcharge: the user (all earlier rates) or the
+    # import from norlys.dk, which never overwrites a rate the user published.
+    4: (
+        "ALTER TABLE energy_surcharges ADD COLUMN origin TEXT NOT NULL "
+        f"DEFAULT '{ORIGIN_MANUAL}'",
+    ),
 }
 
 
@@ -339,6 +349,14 @@ def _add_unreadable_times(conn: sqlite3.Connection) -> None:
 # ---------------------------------------------------------------------------
 # Row types
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class SurchargeImportResult:
+    """Outcome of storing rates published by Norlys."""
+
+    changed: list[str]
+    mismatches: dict[str, tuple[Decimal, Decimal]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1841,6 +1859,7 @@ class Archive:
                 rate_dkk_per_kwh=rate,
                 status=row["status"],
                 source=row["source"],
+                origin=row["origin"],
             )
         return result
 
@@ -1848,38 +1867,111 @@ class Archive:
     def set_surcharge(
         self, month: str, rate: Decimal, status: str, source: str | None, now: datetime
     ) -> None:
-        """Set the energy surcharge rate for exactly one month."""
+        """Set the energy surcharge rate for exactly one month (entered by the user)."""
         if not is_valid_month(month):
             raise ValueError("month must be YYYY-MM")
         if rate < 0:
             raise ValueError("rate must not be negative")
         with self._tx() as conn:
-            old = conn.execute(
-                "SELECT rate_dkk_per_kwh, status, source FROM energy_surcharges WHERE month = ?",
-                (month,),
-            ).fetchone()
-            conn.execute(
-                "INSERT INTO energy_surcharges (month, rate_dkk_per_kwh, status, source, "
-                "updated_at) VALUES (?,?,?,?,?) ON CONFLICT(month) DO UPDATE SET "
-                "rate_dkk_per_kwh = excluded.rate_dkk_per_kwh, status = excluded.status, "
-                "source = excluded.source, updated_at = excluded.updated_at",
-                (month, _dec_text(rate), status, source, _iso(now)),
-            )
-            self._audit(
-                conn,
-                now,
-                "energy_surcharge",
-                month,
-                dict(old) if old else None,
-                {"rate_dkk_per_kwh": _dec_text(rate), "status": status, "source": source},
-            )
+            self._put_surcharge(conn, month, rate, status, source, ORIGIN_MANUAL, now)
+
+    def _put_surcharge(
+        self,
+        conn: sqlite3.Connection,
+        month: str,
+        rate: Decimal,
+        status: str,
+        source: str | None,
+        origin: str,
+        now: datetime,
+    ) -> None:
+        old = conn.execute(
+            "SELECT rate_dkk_per_kwh, status, source, origin FROM energy_surcharges "
+            "WHERE month = ?",
+            (month,),
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO energy_surcharges (month, rate_dkk_per_kwh, status, source, origin, "
+            "updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(month) DO UPDATE SET "
+            "rate_dkk_per_kwh = excluded.rate_dkk_per_kwh, status = excluded.status, "
+            "source = excluded.source, origin = excluded.origin, "
+            "updated_at = excluded.updated_at",
+            (month, _dec_text(rate), status, source, origin, _iso(now)),
+        )
+        self._audit(
+            conn,
+            now,
+            "energy_surcharge",
+            month,
+            dict(old) if old else None,
+            {
+                "rate_dkk_per_kwh": _dec_text(rate),
+                "status": status,
+                "source": source,
+                "origin": origin,
+            },
+        )
+
+    @_writer
+    def apply_published_surcharges(
+        self, rates: Mapping[str, Decimal], source: str, now: datetime
+    ) -> SurchargeImportResult:
+        """Store rates published by Norlys, in one transaction.
+
+        A month without a rate, a budget estimate and a rate imported earlier
+        take Norlys's rate. A rate the user entered as published is never
+        changed; if it differs, it is reported in ``mismatches``. Months that
+        are no longer on the page keep their rate.
+        """
+        for month, rate in rates.items():
+            if not is_valid_month(month):
+                raise ValueError("month must be YYYY-MM")
+            if rate < 0:
+                raise ValueError("rate must not be negative")
+        changed: list[str] = []
+        with self._tx() as conn:
+            stored = self._surcharges(conn)
+            for month, rate in sorted(rates.items()):
+                item = stored.get(month)
+                if item is not None:
+                    if item.origin == ORIGIN_MANUAL and item.status == RATE_STATUS_PUBLISHED:
+                        continue
+                    if (
+                        item.origin == ORIGIN_NORLYS
+                        and item.status == RATE_STATUS_PUBLISHED
+                        and item.rate_dkk_per_kwh == rate
+                        and item.source == source
+                    ):
+                        continue
+                self._put_surcharge(
+                    conn, month, rate, RATE_STATUS_PUBLISHED, source, ORIGIN_NORLYS, now
+                )
+                changed.append(month)
+        return SurchargeImportResult(
+            changed=changed, mismatches=surcharge_mismatches(stored, rates)
+        )
+
+    def _surcharges(self, conn: sqlite3.Connection) -> dict[str, EnergySurcharge]:
+        result: dict[str, EnergySurcharge] = {}
+        for row in conn.execute("SELECT * FROM energy_surcharges"):
+            rate = to_decimal(row["rate_dkk_per_kwh"])
+            if rate is not None:
+                result[row["month"]] = EnergySurcharge(
+                    month=row["month"],
+                    rate_dkk_per_kwh=rate,
+                    status=row["status"],
+                    source=row["source"],
+                    origin=row["origin"],
+                )
+        return result
 
     @_writer
     def remove_surcharge(self, month: str, now: datetime) -> bool:
         """Remove a month's surcharge rate (the month becomes unknown again)."""
         with self._tx() as conn:
             old = conn.execute(
-                "SELECT rate_dkk_per_kwh, status, source FROM energy_surcharges WHERE month = ?",
+                "SELECT rate_dkk_per_kwh, status, source, origin FROM energy_surcharges "
+                "WHERE month = ?",
                 (month,),
             ).fetchone()
             if old is None:
