@@ -13,7 +13,8 @@ First version.
   English only, also when Home Assistant is set to Danish; the Danish translation was removed.
 - The integration is now called "Norlys Charging" (panel at `/norlys-charging`, CSV files
   `norlys_charging_*.csv`). The domain `norlys_public_charging` and the local archive (location
-  and file names) are unchanged.
+  and file names) are unchanged. Existing long-term statistics keep their ids and history and
+  get the new names at the next export, even without new charges.
 
 ### Added
 

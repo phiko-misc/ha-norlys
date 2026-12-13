@@ -221,7 +221,7 @@ data over Home Assistant's authenticated WebSocket connection; each response con
   that has the note about a charge without a usable id). Timestamps before 2 January 2000 or
   from 31 December 2099 (UTC) are treated as unknown (see
   [Calculation model and caveats](#calculation-model-and-caveats)). Each session shows its
-  allocation (Package, Split, Overage, 0 kWh, Undetermined).
+  allocation (Package, Split, Overage, 0 kWh, Undetermined, No terms, Not covered).
 - **Package coverage per session:** *Automatic*, *Covered* or *Not covered*. Use *Not covered*
   for sessions that the subscription does not cover, e.g. on other operators' chargers. They
   then use no package kWh, and the whole recorded price counts as extra cost. Changes are
@@ -315,7 +315,7 @@ markers are used.
   `full_check_retry_at`. Completed jobs are deleted after 30 days, except jobs belonging to a
   full check that is still running.
 - **If a session disappears from the API,** it is not deleted. It is marked as "no longer in
-  API", and the month is shown as limited.
+  API", and the month is at least *Provisional*.
 - **Request budget:** The integration sends at most the configured number of requests per
   minute (default 3, maximum 6; Monta's documented limit is 10). On a 429 response,
   `Retry-After` is respected, without busy waiting. The budget and any pause apply per Monta

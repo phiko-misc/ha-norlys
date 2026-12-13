@@ -119,7 +119,7 @@ def to_decimal(value: object) -> Decimal | None:
 
 
 def round_money(value: Decimal) -> Decimal:
-    """Round a DKK amount to whole øre (half up)."""
+    """Round a DKK amount to 0.01 DKK (half up)."""
     return value.quantize(ORE, rounding=ROUND_HALF_UP)
 
 

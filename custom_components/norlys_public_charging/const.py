@@ -7,7 +7,7 @@ from typing import Final
 
 DOMAIN: Final = "norlys_public_charging"
 NAME: Final = "Norlys Charging"
-MANUFACTURER: Final = "Uofficiel integration (Monta Public API)"
+MANUFACTURER: Final = "Unofficial integration (Monta Public API)"
 
 # --- Monta Public API -------------------------------------------------------
 API_BASE_URL: Final = "https://public-api.monta.com/api/v1"

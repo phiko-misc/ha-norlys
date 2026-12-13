@@ -33,6 +33,9 @@ _LOGGER = logging.getLogger(__name__)
 
 META_STATS_FINGERPRINT = "statistics_fingerprint"
 
+ENERGY_NAME = "Norlys Charging – energy (public charging)"
+PRICE_NAME = "Norlys Charging – recorded price"
+
 
 def statistic_ids(account_key: str) -> tuple[str, str]:
     """Return the (energy, price) statistic ids of an account."""
@@ -44,6 +47,9 @@ def _prepare(archive: Archive) -> dict[str, Any] | None:
     totals = archive.hourly_totals()
     exported = archive.exported_stat_hours()
     digest = hashlib.sha256()
+    # The metadata is part of the fingerprint, so a new name or unit is
+    # written once even when the totals are unchanged.
+    digest.update(f"meta:{ENERGY_NAME}|kWh|{PRICE_NAME}|DKK;".encode())
     for hour, kwh, dkk in totals:
         digest.update(f"{hour}|{kwh}|{dkk};".encode())
     fingerprint = digest.hexdigest()
@@ -93,7 +99,7 @@ async def async_export_statistics(
     energy_meta: StatisticMetaData = {
         "mean_type": StatisticMeanType.NONE,
         "has_sum": True,
-        "name": "Norlys Charging – energy (public charging)",
+        "name": ENERGY_NAME,
         "source": DOMAIN,
         "statistic_id": energy_id,
         "unit_class": "energy",
@@ -102,7 +108,7 @@ async def async_export_statistics(
     price_meta: StatisticMetaData = {
         "mean_type": StatisticMeanType.NONE,
         "has_sum": True,
-        "name": "Norlys Charging – recorded price",
+        "name": PRICE_NAME,
         "source": DOMAIN,
         "statistic_id": price_id,
         "unit_class": None,

@@ -51,7 +51,7 @@ def dec(value: Decimal | None) -> str | None:
 
 
 def money(value: Decimal | None) -> str | None:
-    """Serialize an amount rounded to øre."""
+    """Serialize an amount rounded to 0.01 DKK."""
     return None if value is None else format(round_money(value), "f")
 
 
