@@ -22,7 +22,7 @@ from custom_components.norlys_public_charging.billing import (
     ISSUE_UNREADABLE_ITEMS,
     month_bounds_utc,
 )
-from custom_components.norlys_public_charging.history import month_detail
+from custom_components.norlys_public_charging.history import available_months, month_detail
 from custom_components.norlys_public_charging.ratelimit import RateLimiter
 from custom_components.norlys_public_charging.snapshot import build_snapshot
 from custom_components.norlys_public_charging.sync import (
@@ -811,9 +811,12 @@ async def test_unreadable_charge_without_creation_time_flags_both_months(env: En
     assert ISSUE_UNREADABLE_ITEMS in current and ISSUE_UNREADABLE_ITEMS in previous
 
 
-async def test_unreadable_charge_does_not_block_the_import_of_its_month(env: Env) -> None:
+async def test_unreadable_charge_does_not_block_the_import_of_its_month(
+    env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
     _history(env.server, utc(2026, 8, 1), 4, 3)  # August to November
     env.server.charges["bad"] = _unreadable(utc(2026, 9, 10, 7, 30))
+    caplog.set_level(logging.INFO, logger="custom_components.norlys_public_charging.sync")
     await env.drain()
     await _run_for(env, minutes=30)
     meta = await env.meta()
@@ -826,6 +829,7 @@ async def test_unreadable_charge_does_not_block_the_import_of_its_month(env: Env
     assert meta["import_windows_done"] == 4
     assert meta["import_unreadable"] == 1
     assert _counter_requests(env) == 2  # discovery and that one probe
+    assert "History import complete (Monta has no charges created before 2026-08)" in caplog.text
     assert await env.count() == 12  # the other September charges are stored
     windows = await run_blocking(env.archive.windows)
     assert windows["2026-09"].unreadable_items == 1
@@ -925,7 +929,7 @@ def _without_created_at_for_null_ids(env: Env) -> None:
 async def test_import_does_not_stop_early_when_an_unreadable_charge_is_also_stored(
     env: Env, stored_first: bool
 ) -> None:
-    _history(env.server, utc(2026, 8, 1), 1, 1, start_id=1)  # one August charge
+    _history(env.server, utc(2025, 11, 1), 1, 1, start_id=1)  # one charge a year earlier
     _history(env.server, utc(2026, 9, 1), 3, 3, start_id=10)  # September to November
     bad = _unreadable(utc(2026, 11, 10, 8), charge_id=990)
     env.server.charges[990] = bad
@@ -948,11 +952,14 @@ async def test_import_does_not_stop_early_when_an_unreadable_charge_is_also_stor
     await _run_for(env, minutes=30)
     meta = await env.meta()
     # The charge is counted both as stored and as unreadable; that must not
-    # end the import before August.
+    # end the import before November 2025.
     assert meta[META_IMPORT_STATE] == IMPORT_COMPLETE
-    assert meta["import_oldest_window"] == "2026-08"
+    assert meta["import_oldest_window"] == "2025-11"
     assert await run_blocking(env.archive.get_charge, 1) is not None
     assert await env.count() == 11
+    # One probe after September (it finds the older charge); the empty months
+    # before it cost no probe each.
+    assert _counter_requests(env) == 2
 
 
 async def test_unreadable_charge_billed_before_its_creation_month_flags_that_month(
@@ -982,6 +989,9 @@ async def test_unreadable_charge_billed_before_its_creation_month_flags_that_mon
         1, "2026-10-31T21:00:00.000000+00:00"
     )
     assert ISSUE_UNREADABLE_ITEMS in (await _month_issues(env))[1]
+    # October is listed in the history although no stored session lies there.
+    months = await run_blocking(lambda: available_months(env.archive, CPH, env.clock()))
+    assert months == ["2026-11", "2026-10"]
 
 
 async def test_old_creation_month_with_an_open_unreadable_charge_is_read_again(

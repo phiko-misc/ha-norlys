@@ -343,12 +343,12 @@ class SyncEngine:
 
     async def _fetch_all_pages(
         self, from_utc: datetime, to_utc: datetime
-    ) -> tuple[list[Mapping[str, Any]], PageMeta, list[tuple[datetime | None, str | None]]]:
+    ) -> tuple[list[Mapping[str, Any]], PageMeta, list[Unreadable]]:
         """Fetch a complete, consistent window in one go (rolling sync).
 
-        Also returns (createdAt, unreadable_until) of each charge that had no
-        usable id: such charges cannot be stored, but they count toward the
-        page and total checks.
+        Also returns what is kept of each charge that had no usable id (see
+        unreadable_summary): such charges cannot be stored, but they count
+        toward the page and total checks.
         """
         last_problem = "unknown"
         for _attempt in range(MAX_ROLLING_ATTEMPTS):
@@ -968,6 +968,10 @@ class SyncEngine:
             meta = {META_IMPORT_EMPTY: 0}
         await self._run(lambda: self.archive.finish_job(job.job_id, now, meta=meta))
         if total == 0:
+            _LOGGER.info(
+                "History import complete (Monta has no charges created before %s)",
+                add_months(job.window_key, 1),
+            )
             self._notify(None)
 
     async def _commit_window_job(self, job: JobRow, now: datetime) -> None:
@@ -1016,11 +1020,13 @@ class SyncEngine:
         else:
             update[META_IMPORT_NEXT] = add_months(job.window_key, -1)
             update[META_IMPORT_OLDEST] = job.window_key
-            if present + unreadable >= total:
+            if present + unreadable >= total and empty == 0:
                 # The charges without a usable id may account for the rest.
                 # Ask Monta whether anything older exists (the probe) rather
-                # than conclude it: a wrong guess would skip old months.
-                update[META_IMPORT_EMPTY] = max(empty, EMPTY_WINDOWS_BEFORE_PROBE)
+                # than conclude it: a wrong guess would skip old months. Only
+                # after a month with charges: if the probe found older ones,
+                # the empty months before them follow the usual rule.
+                update[META_IMPORT_EMPTY] = EMPTY_WINDOWS_BEFORE_PROBE
         await self._run(lambda: self.archive.set_meta(update))
 
     # -- old open sessions ---------------------------------------------------------

@@ -311,20 +311,41 @@ def test_development_schema_2_archives_are_completed(
             "'2026-09-30T22:00:00+00:00', '2026-10-31T23:00:00+00:00', "
             f"'2026-11-02T00:00:00+00:00', 1, 3, 1{values})"
         )
+        # A running import job with a staged page holding an unreadable charge,
+        # and a finished one.
+        for status, next_page in (("running", 1), ("done", 2)):
+            arc._conn.execute(
+                "INSERT INTO jobs (kind, window_key, status, next_page, expected_total, "
+                "expected_pages, per_page, created_at, updated_at, unreadable_items) "
+                f"VALUES ('import', '2026-09', '{status}', {next_page}, 150, 2, 100, "
+                "'2026-11-02T00:00:00+00:00', '2026-11-02T00:00:00+00:00', 1)"
+            )
+        arc._conn.execute(
+            "INSERT INTO job_items (job_id, charge_id, page, raw_json, fetched_at) "
+            "VALUES (1, 5, 0, '{}', '2026-11-02T00:00:00+00:00')"
+        )
         arc.close()
     upgraded = Archive(path, "acct1")
     upgraded.open()
     assert upgraded.schema_version() == 3
     window = upgraded.windows()["2026-10"]
     assert window.unreadable_items == 1
-    assert window.unreadable_until == ("open" if had_until else None)
+    # The stored count's times are unknown: still open, and read again soon.
+    assert window.unreadable_until == "open"
     assert window.unreadable_from is None
+    assert window.verified_at is None and window.verified_closed
+    running, done = upgraded.get_job(1), upgraded.get_job(2)
+    assert running is not None and done is not None
+    assert (running.next_page, running.unreadable_items, running.expected_total) == (0, 0, None)
+    assert (done.next_page, done.unreadable_items) == (2, 1)
+    assert upgraded._conn is not None
+    assert upgraded._conn.execute("SELECT COUNT(*) FROM job_items").fetchone()[0] == 0
     spec = WindowSpec("2026-11", utc(2026, 10, 31, 23), utc(2026, 11, 30, 23), True,
                       unreadable_items=1, unreadable_until="open",
                       unreadable_from="2026-11-03T08:00:00.000000+00:00")
     upgraded.commit_fetched([], NOW, NOW, windows=[spec])
     assert upgraded.windows()["2026-11"].unreadable_from == "2026-11-03T08:00:00.000000+00:00"
-    job_id = upgraded.create_job(KIND_IMPORT, NOW, window_key="2026-09")
+    job_id = upgraded.create_job(KIND_IMPORT, NOW, window_key="2026-08")
     assert upgraded.get_job(job_id) is not None
     upgraded.close()
     assert (tmp_path / "v2.sqlite3.schema2.bak").exists()

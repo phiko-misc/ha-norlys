@@ -210,7 +210,8 @@ eller 50 ladninger.
   forsøg), måneder, som importen sprang over, og antallet af ladninger, der ikke hører til nogen
   måned.
 - **Måned:** månedsvælger, forrige/næste, beregningen for måneden og ladningerne (50 pr. side).
-  Månedslisten begynder ved den ældste ladning. Tidsstempler før 2. januar 2000 eller fra
+  Månedslisten begynder ved den ældste ladning (eller en tidligere måned med bemærkningen
+  *ladning uden brugbart id*). Tidsstempler før 2. januar 2000 eller fra
   31. december 2099 (UTC) regnes som ukendte (se [Beregningsmodel og forbehold](#beregningsmodel-og-forbehold)).
   Hver ladning viser fordelingen (Pakke, Delt, Overforbrug, 0 kWh, Ubestemt).
 - **Pakkedækning pr. ladning:** *Automatisk*, *Omfattet* eller *Ikke omfattet*. Brug *Ikke
@@ -285,11 +286,14 @@ eller ændringsmarkører.
   ladninger som manglende fra API'et, og en advarsel i loggen nævner måneden.
   Oprettelsesmåneder før forrige måned læses igen én gang i døgnet (én måned ad gangen,
   normalt én forespørgsel), så en ladning, Monta har rettet, gemmes, og bemærkningerne følger
-  ladningens status; forrige og indeværende måned læses alligevel hvert 15. minut. Kun en
+  ladningens status; forrige og indeværende måned læses alligevel ved hver løbende
+  synkronisering (standard hvert 15. minut). Kun en
   gennemgang, der dækker hele måneden (eller den løbende måned frem til nu), kan nulstille
   antallet; et afbrudt eller forsinket job gør det ikke. Historikimporten afslutter aldrig ud
-  fra sådanne ladninger alene: mangler der kun dem i Montas total, spørger den med én
-  forespørgsel, om der findes ældre ladninger, før den stopper.
+  fra sådanne ladninger alene: mangler der kun dem i Montas total efter en måned med
+  ladninger, spørger den Monta med én forespørgsel, om der findes ældre ladninger, og
+  fortsætter som normalt, hvis der gør. Måneder med bemærkningen vises i historikken, også
+  hvis de ligger før den ældste gemte ladning.
 - **Ikke-afsluttede ladninger:** Ladninger ældre end vinduet kontrolleres enkeltvis med
   `GET /charges/{id}` i begrænsede baggrundsjob. Fejler en kontrol, ventes der 30 min, 1 t,
   2 t … højst 24 t, og kontrolplanen for ladningen rykkes ikke frem. Et 403-svar for en enkelt

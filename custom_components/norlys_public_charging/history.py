@@ -29,7 +29,7 @@ from .billing import (
 )
 from .const import MAX_MONTHS_PAGE_SIZE, MAX_SESSIONS_PAGE_SIZE
 from .models import format_datetime
-from .snapshot import BillingSettings, compute_month
+from .snapshot import BillingSettings, compute_month, unreadable_months
 
 DIALECT_STANDARD = "standard"
 DIALECT_DANISH = "danish"
@@ -139,10 +139,14 @@ def available_months(archive: Archive, tz: ZoneInfo, now: datetime) -> list[str]
 
     Sessions dated before 2000 (implausible timestamps) do not stretch the
     list; they stay in the archive but belong to no month that can be shown.
+    Months that charges without a usable id can be billed in are included, so
+    their warning is visible even before the oldest stored session.
     """
     current = month_of(now, tz)
     first, _last = archive.stopped_span(not_before=month_bounds_utc(MIN_MONTH, tz)[0])
     oldest = min(month_of(first, tz), current) if first is not None else current
+    for flagged, _ in unreadable_months(archive.windows(), tz=tz, current=current):
+        oldest = max(MIN_MONTH, min(oldest, flagged))
     return list(reversed(month_range(oldest, current)))
 
 

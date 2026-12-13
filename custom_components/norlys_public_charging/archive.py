@@ -295,17 +295,44 @@ MIGRATIONS: dict[int, tuple[str | Callable[[sqlite3.Connection], None], ...]] = 
     ),
     # The earliest and latest time those charges can be billed at. Development
     # builds of schema 2 may already have unreadable_until: add what is missing.
-    3: (lambda conn: _add_missing_columns(conn, ("unreadable_until", "unreadable_from")),),
+    3: (lambda conn: _add_unreadable_times(conn),),
 }
 
 
-def _add_missing_columns(conn: sqlite3.Connection, columns: Sequence[str]) -> None:
-    """Add nullable TEXT columns to windows and jobs unless already present."""
-    for table in ("windows", "jobs"):
-        present = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
-        for column in columns:
-            if column not in present:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+def _add_missing_columns(
+    conn: sqlite3.Connection, table: str, columns: Sequence[str]
+) -> list[str]:
+    """Add nullable TEXT columns unless already present; returns those added."""
+    present = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    added = [column for column in columns if column not in present]
+    for column in added:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+    return added
+
+
+def _add_unreadable_times(conn: sqlite3.Connection) -> None:
+    """Migration 3. A count stored without its times must not read as known."""
+    added = _add_missing_columns(conn, "windows", ("unreadable_until", "unreadable_from"))
+    if "unreadable_until" in added:
+        # Unknown: the charges may still be open.
+        conn.execute("UPDATE windows SET unreadable_until = 'open' WHERE unreadable_items > 0")
+    if added:
+        # The earliest time cannot be guessed: read these months again soon.
+        conn.execute("UPDATE windows SET verified_at = NULL WHERE unreadable_items > 0")
+    if _add_missing_columns(conn, "jobs", ("unreadable_until", "unreadable_from")):
+        # Staged pages lack the times of their unreadable charges: start the
+        # affected jobs again from the first page.
+        affected = (
+            "unreadable_items > 0 AND status IN "
+            f"('{JOB_PENDING}', '{JOB_RUNNING}')"
+        )
+        conn.execute(
+            f"DELETE FROM job_items WHERE job_id IN (SELECT job_id FROM jobs WHERE {affected})"
+        )
+        conn.execute(
+            "UPDATE jobs SET next_page = 0, expected_total = NULL, expected_pages = NULL, "
+            f"per_page = NULL, started_at = NULL, unreadable_items = 0 WHERE {affected}"
+        )
 
 
 # ---------------------------------------------------------------------------
