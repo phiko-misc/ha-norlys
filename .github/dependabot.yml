@@ -1,0 +1,12 @@
+version: 2
+updates:
+  # Keeps the pinned action commits up to date (one PR a week at most).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    cooldown:
+      default-days: 7

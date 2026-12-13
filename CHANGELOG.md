@@ -20,8 +20,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Diagnostics show the status of the import; the panel and the sensors show whether a rate was
   imported (`rate_origin`).
 
+- Repository security: CodeQL, dependency review, secret scan, workflow audit, a PR guard
+  that requires the owner's approval for sensitive changes, CODEOWNERS, Dependabot for the
+  pinned actions and a security policy (`SECURITY.md`).
+
 ### Changed
 
+- All GitHub Actions are pinned to commit SHAs, checkouts no longer keep the token, and the
+  workflows cancel superseded runs.
 - Archive schema 4 records where each energy surcharge came from (entered or imported). The
   archive is migrated automatically at startup, after a backup copy of the file, as before.
 

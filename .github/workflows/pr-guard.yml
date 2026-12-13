@@ -1,0 +1,153 @@
+name: PR guard
+
+# Flags pull requests from anyone but the owner that touch what could take over
+# the project or its users: workflows, CODEOWNERS, packaging, dependencies, new
+# network hosts or risky calls in the integration's code, and binary files.
+#
+# pull_request_target runs this file as it is on the main branch, so a pull
+# request cannot change or switch off the check. The job never checks out or
+# runs code from the pull request; it only reads the list of changed files and
+# their diffs through the API, with a read-only token.
+#
+# The owner clears a flagged pull request by approving it (the approval must be
+# for the latest commit) and then re-running this check.
+
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] no checkout, read-only token, see above
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions: {}
+
+concurrency:
+  group: pr-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    name: Owner review for sensitive changes
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read # list the changed files and the reviews
+    steps:
+      - name: Inspect the changed files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          ASSOCIATION: ${{ github.event.pull_request.author_association }}
+        shell: python3 {0}
+        run: |
+          import json, os, re, sys, urllib.request
+
+          REPO, OWNER = os.environ["REPO"], os.environ["OWNER"]
+          NUMBER, HEAD = os.environ["PR_NUMBER"], os.environ["HEAD_SHA"]
+          AUTHOR, ASSOCIATION = os.environ["AUTHOR"], os.environ["ASSOCIATION"]
+
+          def api(path):
+              request = urllib.request.Request(
+                  f"https://api.github.com/repos/{REPO}/{path}",
+                  headers={
+                      "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                      "Accept": "application/vnd.github+json",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+              )
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  return json.load(response)
+
+          def pages(path):
+              items, page = [], 1
+              while True:
+                  batch = api(f"{path}?per_page=100&page={page}")
+                  items += batch
+                  if len(batch) < 100:
+                      return items
+                  page += 1
+
+          def summary(text):
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                  out.write(text + "\n")
+
+          def safe(text):
+              return re.sub(r"[`<>\[\]|]", "?", text)[:200]
+
+          if AUTHOR == OWNER or ASSOCIATION == "OWNER":
+              summary("Pull request by the owner: nothing to check.")
+              sys.exit(0)
+
+          PROTECTED = {
+              "hacs.json",
+              "pyproject.toml",
+              "requirements_test.txt",
+              "LICENSE",
+              "custom_components/norlys_public_charging/manifest.json",
+          }
+          ALLOWED_HOSTS = {
+              "public-api.monta.com",
+              "docs.public-api.monta.com",
+              "hub.monta.app",
+              "norlys.dk",
+              "www.norlys.dk",
+              "github.com",
+              "www.home-assistant.io",
+              "developers.home-assistant.io",
+          }
+          RISKY = re.compile(
+              r"\b(subprocess|os\.system|os\.popen|eval\s*\(|exec\s*\(|__import__|importlib"
+              r"|pickle|marshal|base64|socket|ctypes|new\s+Function|document\.cookie"
+              r"|localStorage|XMLHttpRequest|WebSocket\s*\()"
+          )
+          URL = re.compile(r"(?:https?|wss?)://([A-Za-z0-9.-]+)")
+
+          findings = []
+          for item in pages(f"pulls/{NUMBER}/files"):
+              names = [item["filename"]] + ([item["previous_filename"]] if item.get("previous_filename") else [])
+              for name in names:
+                  if AUTHOR == "dependabot[bot]" and name.startswith(".github/workflows/"):
+                      continue
+                  if name.startswith(".github/") or name in PROTECTED:
+                      findings.append(f"protected file: {safe(name)}")
+              name = item["filename"]
+              patch = item.get("patch")
+              if patch is None:
+                  if item["status"] != "removed":
+                      findings.append(f"binary or too large to inspect: {safe(name)}")
+                  continue
+              if not name.startswith("custom_components/"):
+                  continue
+              for line in patch.splitlines():
+                  if not line.startswith("+") or line.startswith("+++"):
+                      continue
+                  for host in URL.findall(line):
+                      if host.lower() not in ALLOWED_HOSTS:
+                          findings.append(f"new network host in {safe(name)}: {safe(host)}")
+                  match = RISKY.search(line)
+                  if match:
+                      findings.append(f"risky call in {safe(name)}: {safe(match.group(0))}")
+
+          findings = sorted(set(findings))
+          if not findings:
+              summary("No sensitive changes found.")
+              sys.exit(0)
+
+          approved = any(
+              review["state"] == "APPROVED"
+              and review["commit_id"] == HEAD
+              and (review["user"]["login"] == OWNER or review.get("author_association") == "OWNER")
+              for review in pages(f"pulls/{NUMBER}/reviews")
+          )
+          summary("## Sensitive changes\n")
+          summary("\n".join(f"- {finding}" for finding in findings))
+          if approved:
+              summary("\nApproved by the owner for the latest commit.")
+              sys.exit(0)
+          summary(
+              "\nThis pull request needs the owner's approval of the latest commit. "
+              "After approving, re-run this check."
+          )
+          for finding in findings:
+              print(f"::error::{finding}")
+          sys.exit(1)
