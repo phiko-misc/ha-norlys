@@ -11,6 +11,7 @@ import csv
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import io
+import re
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -34,7 +35,11 @@ DIALECTS = (DIALECT_STANDARD, DIALECT_DANISH)
 
 # Cells starting with these characters can be interpreted as formulas by
 # spreadsheet programs (CSV injection).
-_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
+# A file in one dialect may be opened with the other delimiter (or a program
+# may split on tabs/newlines), so a formula can also start after any of these
+# separators inside a cell.
+_EMBEDDED_FORMULA = re.compile(r"([,;\t\r\n]\s*)([=+\-@])")
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -252,7 +257,8 @@ def _safe_text(value: str | None) -> str:
     """Neutralize spreadsheet formulas in free text."""
     if not value:
         return ""
-    if value.startswith(_FORMULA_PREFIXES):
+    value = _EMBEDDED_FORMULA.sub(r"\1'\2", value)
+    if value.lstrip(" ").startswith(_FORMULA_PREFIXES):
         return "'" + value
     return value
 

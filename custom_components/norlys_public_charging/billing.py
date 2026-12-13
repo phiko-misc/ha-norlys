@@ -32,7 +32,10 @@ CURRENCY_DKK: Final = "DKK"
 ORE: Final = Decimal("0.01")
 ZERO: Final = Decimal(0)
 
-MONTH_RE: Final = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
+# Strict: no surrounding whitespace or trailing newline (``$`` would accept
+# "2026-11\n"), and only years that can occur in a Monta archive, so date
+# arithmetic on the parsed value can never overflow.
+MONTH_RE: Final = re.compile(r"^(20\d{2})-(0[1-9]|1[0-2])\Z")
 
 # Monta documents the states reserved, starting, charging, stopping, paused,
 # scheduled, stopped and completed. Only "completed" is treated as final.
@@ -113,8 +116,12 @@ def round_money(value: Decimal) -> Decimal:
 
 
 def parse_month(value: str) -> tuple[int, int]:
-    """Parse ``YYYY-MM`` and return (year, month). Raises ValueError."""
-    match = MONTH_RE.match(value.strip()) if isinstance(value, str) else None
+    """Parse ``YYYY-MM`` and return (year, month). Raises ValueError.
+
+    The value is not stripped: callers normalise user input first, so a
+    validated month can be used unchanged as a key.
+    """
+    match = MONTH_RE.match(value) if isinstance(value, str) else None
     if not match:
         raise ValueError(f"Invalid month: {value!r}")
     return int(match.group(1)), int(match.group(2))
@@ -310,6 +317,8 @@ class MonthResult:
 
 
 # Issues that make the calculated amounts provisional but still computable.
+# Data-quality problems are included: even when the total does not depend on
+# the affected value, the month is not reported as "ok".
 _PROVISIONAL_ISSUES: Final = frozenset(
     {
         ISSUE_SURCHARGE_BUDGET,
@@ -318,6 +327,12 @@ _PROVISIONAL_ISSUES: Final = frozenset(
         ISSUE_SYNC_INCOMPLETE,
         ISSUE_OPEN_SESSIONS,
         ISSUE_MISSING_FROM_API,
+        ISSUE_NEGATIVE_VALUE,
+        ISSUE_UNKNOWN_ENERGY,
+        ISSUE_MISSING_PRICE,
+        ISSUE_MISSING_CURRENCY,
+        ISSUE_NON_DKK_CURRENCY,
+        ISSUE_MISSING_STOP_TIME,
     }
 )
 
@@ -360,7 +375,8 @@ def calculate_month(
     price_complete = True
     for session in [*ordered, *untimed]:
         result.session_count += 1
-        if session.state is not None and session.state.lower() not in TERMINAL_STATES:
+        # An unknown state is not final (the archive treats it the same way).
+        if session.state is None or session.state.lower() not in TERMINAL_STATES:
             result.not_final_count += 1
             result.add_issue(ISSUE_SESSION_NOT_FINAL)
         kwh = session.consumed_kwh
@@ -392,6 +408,26 @@ def calculate_month(
     result.recorded_price_known_dkk = round_money(price_known)
     result.recorded_price_dkk = round_money(price_known) if price_complete else None
 
+    # --- Sessions marked as not covered by the package --------------------
+    # (e.g. third-party chargers or roaming). They use no package kWh and
+    # their whole recorded price is counted as extra cost. These figures do
+    # not depend on the subscription terms.
+    excluded = [s for s in [*ordered, *untimed] if s.covered is False]
+    not_covered_cost: Decimal | None = ZERO
+    not_covered_kwh: Decimal | None = ZERO
+    for session in excluded:
+        price = _cost_price(session)
+        kwh = session.consumed_kwh
+        result.not_covered_count += 1
+        if not_covered_cost is not None:
+            not_covered_cost = None if price is None else not_covered_cost + price
+        if not_covered_kwh is not None:
+            not_covered_kwh = None if kwh is None or kwh < 0 else not_covered_kwh + kwh
+    result.not_covered_kwh = not_covered_kwh
+    result.not_covered_cost_dkk = (
+        round_money(not_covered_cost) if not_covered_cost is not None else None
+    )
+
     # --- Subscription terms -----------------------------------------------
     applicable = terms_for_month(terms, month)
     result.terms = applicable
@@ -420,29 +456,12 @@ def calculate_month(
         result.status = STATUS_UNDETERMINED
         return result
 
-    # --- Sessions marked as not covered by the package --------------------
-    # (e.g. third-party chargers or roaming). They use no package kWh and
-    # their whole recorded price is counted as extra cost.
-    excluded = [s for s in [*ordered, *untimed] if s.covered is False]
     covered_ordered = [s for s in ordered if s.covered is not False]
     covered_untimed = [s for s in untimed if s.covered is not False]
-    not_covered_cost: Decimal | None = ZERO
-    not_covered_kwh: Decimal | None = ZERO
     for session in excluded:
-        price = _dkk_price(session, None)
-        kwh = session.consumed_kwh
-        result.not_covered_count += 1
         result.allocations[session.charge_id] = SessionAllocation(
-            session.charge_id, ALLOC_NOT_COVERED, ZERO, None, price
+            session.charge_id, ALLOC_NOT_COVERED, ZERO, None, _cost_price(session)
         )
-        if not_covered_cost is not None:
-            not_covered_cost = None if price is None else not_covered_cost + price
-        if not_covered_kwh is not None:
-            not_covered_kwh = None if kwh is None or kwh < 0 else not_covered_kwh + kwh
-    result.not_covered_kwh = not_covered_kwh
-    result.not_covered_cost_dkk = (
-        round_money(not_covered_cost) if not_covered_cost is not None else None
-    )
 
     covered_energy = ZERO
     covered_complete = True
@@ -476,7 +495,7 @@ def calculate_month(
 
     for session in covered_ordered:
         kwh = session.consumed_kwh
-        price = _dkk_price(session, None)
+        price = _cost_price(session)
         if kwh is not None and kwh < 0:
             alloc = SessionAllocation(session.charge_id, ALLOC_UNDETERMINED, None, None, None)
             remaining = None
@@ -531,8 +550,12 @@ def calculate_month(
     surcharge = (surcharges or {}).get(month)
     result.surcharge = surcharge
     if surcharge is None:
-        result.add_issue(ISSUE_SURCHARGE_MISSING)
-        result.surcharge_dkk = None
+        if used is not None and used == 0:
+            # No package kWh used: the surcharge is 0 whatever the rate is.
+            result.surcharge_dkk = ZERO
+        else:
+            result.add_issue(ISSUE_SURCHARGE_MISSING)
+            result.surcharge_dkk = None
     else:
         if surcharge.status != "published":
             result.add_issue(ISSUE_SURCHARGE_BUDGET)
@@ -567,6 +590,9 @@ def _dkk_price(session: BillingSession, result: MonthResult | None) -> Decimal |
         if result is not None:
             result.add_issue(ISSUE_MISSING_PRICE)
         return None
+    if session.price == 0:
+        # Zero is zero in every currency.
+        return ZERO
     currency = (session.currency or "").strip().upper()
     if not currency:
         if result is not None:
@@ -577,6 +603,12 @@ def _dkk_price(session: BillingSession, result: MonthResult | None) -> Decimal |
             result.add_issue(ISSUE_NON_DKK_CURRENCY)
         return None
     return session.price
+
+
+def _cost_price(session: BillingSession) -> Decimal | None:
+    """DKK price usable in cost sums: a negative price counts as unknown."""
+    price = _dkk_price(session, None)
+    return None if price is not None and price < 0 else price
 
 
 def _apply_extras(result: MonthResult, extras: Mapping[str, MonthExtras] | None) -> None:

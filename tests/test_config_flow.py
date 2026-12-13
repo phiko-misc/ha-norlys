@@ -15,7 +15,7 @@ from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.norlys_public_charging import archive_path
+from custom_components.norlys_public_charging import DATA_LIMITERS, archive_path
 from custom_components.norlys_public_charging.archive import Archive
 from custom_components.norlys_public_charging.const import (
     CONF_ACCOUNT_KEY,
@@ -42,6 +42,7 @@ from custom_components.norlys_public_charging.const import (
     DOMAIN,
 )
 from custom_components.norlys_public_charging.models import account_key_for
+from custom_components.norlys_public_charging.ratelimit import RateLimiter
 
 from .common import setup_entry
 from .fake_monta import CLIENT_ID, CLIENT_SECRET, USER_ID, FakeMonta, connection_error
@@ -134,6 +135,12 @@ async def test_user_flow_errors_then_recovers(
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": error}
     # The client id is offered again, the secret is not echoed back.
+    suggested = {
+        str(key): (key.description or {}).get("suggested_value")
+        for key in result["data_schema"].schema
+    }
+    assert suggested[CONF_CLIENT_ID] == CLIENT_ID
+    assert suggested[CONF_CLIENT_SECRET] is None
     mock_session.client_secret = original_secret
     mock_session.scopes = ["charge-transactions"]
     mock_session.injected.clear()
@@ -219,6 +226,30 @@ async def test_reauth_with_renewed_secret_keeps_entry(
     # Same entry, same unique id: history and entity ids stay attached.
     assert config_entry.unique_id == account_key_for(USER_ID)
     assert config_entry.data[CONF_INITIAL_TERMS][CONF_INCLUDED_KWH] == "250"
+
+
+async def test_reauth_respects_the_accounts_rate_limit_pause(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_session: FakeMonta,
+    no_setup: AsyncMock,
+) -> None:
+    config_entry.add_to_hass(hass)
+    limiter = RateLimiter(3)
+    hass.data[DATA_LIMITERS] = {config_entry.unique_id: limiter}
+    limiter.pause(120)
+    result = await config_entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], CREDENTIALS)
+    assert result["errors"] == {"base": "rate_limited"}
+    assert mock_session.requests == []  # nothing was sent during Monta's pause
+
+    # A new HTTP 429 during validation pauses the running entry's budget too.
+    limiter = RateLimiter(3)
+    hass.data[DATA_LIMITERS][config_entry.unique_id] = limiter
+    mock_session.inject(
+        "/auth/token", status=429, body={"message": "slow"}, headers={"Retry-After": "90"}
+    )
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], CREDENTIALS)
+    assert result["errors"] == {"base": "rate_limited"}
+    assert 0 < limiter.paused_for <= 90
 
 
 async def test_reauth_with_other_account_is_refused(

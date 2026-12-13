@@ -259,6 +259,15 @@
     },
     "entry_not_loaded": {
       "message": "Norlys Opladning-integrationen er ikke indlæst."
+    },
+    "rate_limited": {
+      "message": "Monta bad om en pause (for mange forespørgsler). Opsætningen prøves igen automatisk."
+    },
+    "backup_in_progress": {
+      "message": "En sikkerhedskopi er i gang. Opsætningen prøves igen automatisk, når den er færdig."
+    },
+    "archive_busy": {
+      "message": "Det lokale arkiv kunne ikke åbnes lige nu ({error}). Opsætningen prøves igen automatisk."
     }
   },
   "selector": {

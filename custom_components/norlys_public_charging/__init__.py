@@ -92,6 +92,11 @@ PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.BUTTON, Platform.S
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 DATA_PANEL_REGISTERED: HassKey[bool] = HassKey(f"{DOMAIN}_panel_registered")
+# One request budget per Monta account, kept across reloads and setup
+# retries so a server-imposed pause (HTTP 429 / Retry-After) is respected.
+DATA_LIMITERS: HassKey[dict[str, RateLimiter]] = HassKey(f"{DOMAIN}_limiters")
+# Set while Home Assistant makes a backup (see backup.py).
+DATA_BACKUP_ACTIVE: HassKey[bool] = HassKey(f"{DOMAIN}_backup_active")
 MONTH_ROLLOVER_DELAY = timedelta(seconds=5)
 
 
@@ -102,9 +107,26 @@ def archive_path(hass: HomeAssistant, account_key: str) -> Path:
     )
 
 
-def client_fingerprint(client_id: str) -> str:
-    """Short hash of the client id, used to discard tokens of other API apps."""
-    return hashlib.sha256(client_id.encode()).hexdigest()[:16]
+def client_fingerprint(client_id: str, client_secret: str) -> str:
+    """Short hash of the credentials, used to discard tokens of old credentials.
+
+    Tokens obtained with other (e.g. replaced or renewed) credentials are
+    never reused after re-authentication or reconfiguration.
+    """
+    material = f"{DOMAIN}\n{client_id}\n{client_secret}".encode()
+    return hashlib.sha256(material).hexdigest()[:16]
+
+
+@callback
+def account_limiter(hass: HomeAssistant, account_key: str, max_requests: int) -> RateLimiter:
+    """The shared request budget of one Monta account."""
+    limiters = hass.data.setdefault(DATA_LIMITERS, {})
+    limiter = limiters.get(account_key)
+    if limiter is None:
+        limiter = limiters[account_key] = RateLimiter(max_requests)
+    else:
+        limiter.set_max_requests(max_requests)
+    return limiter
 
 
 def token_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
@@ -203,8 +225,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: NorlysConfigEntry) -> bo
     options = dict(entry.options)
     tz = dt_util.get_default_time_zone()
 
+    if hass.data.get(DATA_BACKUP_ACTIVE):
+        # Do not open (and possibly write) the archive while it is copied.
+        raise ConfigEntryNotReady(translation_domain=DOMAIN, translation_key="backup_in_progress")
+
     store = token_store(hass, entry.entry_id)
-    fingerprint = client_fingerprint(entry.data[CONF_CLIENT_ID])
+    fingerprint = client_fingerprint(entry.data[CONF_CLIENT_ID], entry.data[CONF_CLIENT_SECRET])
     stored = await store.async_load()
     tokens: TokenState | None = None
     if isinstance(stored, dict) and stored.get("client") == fingerprint:
@@ -216,7 +242,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: NorlysConfigEntry) -> bo
         else:
             await store.async_save({"client": fingerprint, "tokens": state.as_storage()})
 
-    limiter = RateLimiter(options_requests_per_minute(options))
+    limiter = account_limiter(hass, account_key, options_requests_per_minute(options))
     client = MontaClient(
         async_get_clientsession(hass),
         entry.data[CONF_CLIENT_ID],
@@ -230,6 +256,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: NorlysConfigEntry) -> bo
     # before anything is written to its archive.
     user_id = client.user_id
     if user_id is None:
+        if limiter.paused_for > 0:
+            raise ConfigEntryNotReady(translation_domain=DOMAIN, translation_key="rate_limited")
         try:
             user_id = await client.async_get_user_id()
         except MontaAuthError as err:
@@ -254,7 +282,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: NorlysConfigEntry) -> bo
         raise ConfigEntryError(
             translation_domain=DOMAIN, translation_key="archive_wrong_account"
         ) from err
-    except (ArchiveError, sqlite3.Error, OSError) as err:
+    except (sqlite3.OperationalError, OSError) as err:
+        # Locked database, full disk, temporary I/O problem: try again later.
+        raise ConfigEntryNotReady(
+            translation_domain=DOMAIN,
+            translation_key="archive_busy",
+            translation_placeholders={"error": type(err).__name__},
+        ) from err
+    except (ArchiveError, sqlite3.Error) as err:
         raise ConfigEntryError(
             translation_domain=DOMAIN,
             translation_key="archive_unreadable",
@@ -291,6 +326,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: NorlysConfigEntry) -> bo
             archive,
             engine,
             tz,
+            limiter=limiter,
             scan_interval=options_scan_interval(options),
             stale_after=options_stale_after(options),
         )
@@ -361,11 +397,17 @@ async def _async_update_listener(hass: HomeAssistant, entry: NorlysConfigEntry) 
     runtime = entry.runtime_data
     options = dict(entry.options)
     runtime.limiter.set_max_requests(options_requests_per_minute(options))
-    runtime.coordinator.update_interval = options_scan_interval(options)
+    interval = options_scan_interval(options)
+    interval_changed = runtime.coordinator.update_interval != interval
+    runtime.coordinator.update_interval = interval
     runtime.coordinator.stale_after = options_stale_after(options)
     runtime.engine.full_check_days = options_full_check_days(options)
     runtime.engine.wake()
     runtime.coordinator.async_schedule_publish()
+    if interval_changed:
+        # The next poll was scheduled with the old interval; a refresh now
+        # reschedules it with the new one.
+        await runtime.coordinator.async_request_refresh()
 
 
 async def _async_register_panel(hass: HomeAssistant) -> None:

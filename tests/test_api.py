@@ -150,6 +150,64 @@ async def test_rejected_access_token_is_renewed_once() -> None:
     assert server.count("/auth/refresh") == 1
 
 
+async def test_concurrent_rejections_renew_the_token_once() -> None:
+    server = FakeMonta()
+    client = _client(server)
+    await client.async_authenticate()
+    server.expire_access_tokens()
+    await asyncio.gather(
+        *(client.async_get_charges(from_utc=None, to_utc=None, page=0, per_page=1) for _ in range(5))
+    )
+    # Every caller got a 401 for the same token; only one renewal is made.
+    assert server.count("/auth/refresh") == 1
+    assert server.count("/auth/token") == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (403, {"errorCode": "FORBIDDEN", "message": "refresh not allowed"}),
+        (404, {"errorCode": "RESOURCE_NOT_FOUND", "message": "unknown token"}),
+        (409, {"errorCode": "CONFLICT", "message": "already used"}),
+    ],
+)
+async def test_refresh_client_errors_fall_back_to_login(status: int, body: dict[str, Any]) -> None:
+    clock = FakeClock(utc(2026, 11, 1, 12))
+    server = FakeMonta(now=clock)
+    client = _client(server, clock=clock)
+    await client.async_authenticate()
+    clock.advance(minutes=59)
+    server.inject("/auth/refresh", status=status, body=body)
+    await client.async_get_charges(from_utc=None, to_utc=None, page=0, per_page=1)
+    assert server.count("/auth/refresh") == 1
+    assert server.count("/auth/token") == 2
+
+
+async def test_temporary_refresh_failure_does_not_log_in_again() -> None:
+    clock = FakeClock(utc(2026, 11, 1, 12))
+    server = FakeMonta(now=clock)
+    client = _client(server, clock=clock)
+    await client.async_authenticate()
+    clock.advance(minutes=59)
+    server.inject("/auth/refresh", status=503, body={})
+    with pytest.raises(MontaServerError):
+        await client.async_get_charges(from_utc=None, to_utc=None, page=0, per_page=1)
+    assert server.count("/auth/token") == 1
+
+
+def test_token_state_repr_hides_tokens() -> None:
+    state = TokenState(
+        access_token="secret-access",
+        access_expires=utc(2026, 11, 1, 13),
+        refresh_token="secret-refresh",
+        refresh_expires=utc(2026, 12, 1),
+        user_id=USER_ID,
+    )
+    text = repr(state)
+    assert "secret-access" not in text and "secret-refresh" not in text
+    assert "access_expires" in text
+
+
 async def test_revoked_application_raises_auth_error() -> None:
     server = FakeMonta()
     client = _client(server)

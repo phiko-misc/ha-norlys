@@ -70,10 +70,21 @@ def mock_session(fake_monta: FakeMonta) -> Generator[FakeMonta]:
 @pytest.fixture
 def fast_limiter() -> Generator[None]:
     """A generous request budget so background jobs finish quickly in tests."""
-    original = ratelimit.RateLimiter
+
+    class FastLimiter(ratelimit.RateLimiter):
+        # The account's limiter is reused across reloads: record the budget
+        # the integration asks for, but keep the real limit generous.
+        requested: int | None = None
+
+        def set_max_requests(self, max_requests: int) -> None:
+            self.requested = max_requests
+
+        @property
+        def max_requests(self) -> int:
+            return self.requested if self.requested is not None else super().max_requests
 
     def factory(max_requests: int, **kwargs: Any) -> ratelimit.RateLimiter:
-        return original(600, **kwargs)
+        return FastLimiter(600, **kwargs)
 
     with patch("custom_components.norlys_public_charging.RateLimiter", side_effect=factory):
         yield

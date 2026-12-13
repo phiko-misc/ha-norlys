@@ -127,6 +127,9 @@ def _import_attrs(data: NorlysData) -> dict[str, Any]:
         "full_check_months_remaining": progress.full_check_remaining,
         "full_check_last": _iso(progress.full_check_last),
         "full_check_requested": progress.full_check_requested,
+        "full_check_failed_months": list(progress.full_check_failed_windows),
+        "full_check_retry_at": _iso(progress.full_check_retry_at),
+        "import_skipped_months": list(progress.import_skipped_windows),
         "failed_jobs": progress.failed_jobs,
         "sessions_in_archive": data.snapshot.counts.get("total"),
     }

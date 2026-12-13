@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
+import json
 from pathlib import Path
 from typing import Any
 
@@ -301,11 +303,164 @@ async def test_background_network_errors_back_off(env: Env) -> None:
     assert await env.count() == 5
 
 
-async def test_background_auth_failure_stops_worker(env: Env) -> None:
+async def _until(predicate: Any, attempts: int = 500) -> None:
+    for _ in range(attempts):
+        if predicate():
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError("condition not reached")
+
+
+async def test_background_auth_failure_pauses_then_retries(env: Env) -> None:
     env.server.revoked = True
-    await env.engine.async_run_background()  # returns instead of looping
-    assert env.auth_failures == 1
-    assert env.engine.status.auth_failed
+    task = asyncio.create_task(env.engine.async_run_background())
+    try:
+        await _until(lambda: env.auth_failures == 1)
+        assert env.engine.status.auth_failed
+        # Paused, not stopped: a temporary 401 must not end background work.
+        requests = len(env.server.requests)
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        assert len(env.server.requests) == requests
+        env.server.revoked = False
+        env.engine.wake()
+        await _until(lambda: env.server.count("/charges") > 0)
+        assert env.auth_failures == 1
+    finally:
+        env.engine.stop()
+        await asyncio.wait_for(task, 5)
+
+
+def _break_window(env: Env, month: str, per_page: int = 100) -> dict[str, bool]:
+    """Make every pass over one month's window inconsistent (wrong total)."""
+    original = env.server._charges
+    start = month_bounds_utc(month, CPH)[0].strftime("%Y-%m-%dT%H:%M:%SZ")
+    state = {"broken": True}
+
+    def broken(params: dict[str, Any]):  # type: ignore[no-untyped-def]
+        response = original(params)
+        if (
+            state["broken"]
+            and params.get("fromDate") == start
+            and int(params.get("perPage", 0)) == per_page
+        ):
+            data = json.loads(response._text)
+            data["meta"]["totalItemCount"] += 1
+            response._text = json.dumps(data)
+        return response
+
+    env.server._charges = broken  # type: ignore[method-assign]
+    return state
+
+
+def _window_requests(env: Env, month: str) -> int:
+    start = month_bounds_utc(month, CPH)[0].strftime("%Y-%m-%dT%H:%M:%SZ")
+    return sum(
+        1 for _m, path, p in env.server.requests
+        if path == "/charges" and p.get("fromDate") == start and p.get("perPage") == 100
+    )
+
+
+async def _run_for(env: Env, *, minutes: int, step_seconds: int = 31) -> None:
+    for _ in range(minutes * 60 // step_seconds):
+        env.clock.advance(seconds=step_seconds)
+        await env.drain()
+
+
+async def test_failed_import_window_backs_off_and_import_moves_on(env: Env) -> None:
+    _history(env.server, utc(2026, 8, 1), 4, 3)  # Aug-Nov, 3 charges each
+    _break_window(env, "2026-10")
+    await env.drain()
+    await _run_for(env, minutes=60)
+    # One failed job (5 inconsistent passes), then a pause of 1 hour instead
+    # of a new job every 30 seconds.
+    assert _window_requests(env, "2026-10") == 5
+    await _run_for(env, minutes=200)
+    # After three failed jobs (1 h and 2 h pauses) the import moved on.
+    meta = await env.meta()
+    assert meta["import_state"] == "complete"
+    assert meta["import_skipped_windows"] == ["2026-10"]
+    assert await env.count() == 9  # Aug, Sep and Nov; nothing invented for October
+    windows = await run_blocking(env.archive.windows)
+    assert "2026-10" not in windows or not windows["2026-10"].verified_closed
+    progress = await env.engine.async_progress()
+    assert progress.import_skipped_windows == ("2026-10",)
+    # 3 import jobs + at most one gap-repair job (24 h cooldown afterwards).
+    assert _window_requests(env, "2026-10") <= 20
+
+
+async def test_full_check_with_failed_month_is_not_reported_complete(env: Env) -> None:
+    _history(env.server, utc(2026, 8, 1), 4, 3)
+    await env.drain()
+    state = _break_window(env, "2026-09")
+    assert await env.engine.async_request_full_check()
+    await _run_for(env, minutes=10)
+    meta = await env.meta()
+    assert meta.get("full_check_run_id") is None
+    assert meta.get(META_FULL_LAST) is None
+    progress = await env.engine.async_progress()
+    assert progress.full_check_failed_windows == ("2026-09",)
+    assert progress.full_check_retry_at is not None
+    assert progress.full_check_retry_at - env.clock() <= timedelta(days=1)
+    # Not repeated before the retry time ...
+    env.server.requests.clear()
+    await _run_for(env, minutes=60, step_seconds=600)
+    assert _window_requests(env, "2026-08") == 0
+    # ... but the next day, and then it completes.
+    state["broken"] = False
+    env.clock.advance(days=1)
+    await env.drain()
+    meta = await env.meta()
+    assert meta.get(META_FULL_LAST) is not None
+    progress = await env.engine.async_progress()
+    assert progress.full_check_failed_windows == ()
+    assert progress.full_check_retry_at is None
+
+
+async def test_full_check_request_while_running_is_reported(env: Env) -> None:
+    _history(env.server, utc(2026, 8, 1), 3, 2)
+    await env.drain()
+    assert await env.engine.async_request_full_check()
+    await env.engine._step()  # starts the run and checks the first month
+    assert (await env.engine.async_progress()).full_check_running
+    assert not await env.engine.async_request_full_check()
+    assert not (await env.engine.async_progress()).full_check_requested
+    await env.drain()
+    assert not (await env.engine.async_progress()).full_check_running
+
+
+async def test_open_session_errors_back_off_and_keep_the_check_schedule(env: Env) -> None:
+    created = utc(2026, 7, 10, 8)
+    env.server.add(make_charge(77, created_at=created, started_at=created, stopped_at=None,
+                               kwh="3.1", price=None, state="charging"))
+    await env.drain()
+    before = await run_blocking(env.archive.get_charge, 77)
+    env.clock.advance(hours=2)
+    env.server.inject("/charges/77", exception=connection_error(), times=4)
+    await env.drain()
+    env.server.requests.clear()
+    # 4 failures: next tries after 30 min, 1 h, 2 h, 4 h (not every 30 min).
+    for _ in range(8 * 12):
+        env.clock.advance(minutes=5)
+        await env.drain()
+    attempts = env.server.count("/charges/77")
+    assert attempts == 4
+    stored = await run_blocking(env.archive.get_charge, 77)
+    # Failed attempts do not advance the session's check schedule (which
+    # would otherwise jump to the 14-day interval after an outage).
+    assert stored.open_checks == before.open_checks + 1
+
+
+async def test_old_finished_jobs_are_cleaned_up(env: Env) -> None:
+    _history(env.server, utc(2026, 10, 1), 2, 2)
+    await env.drain()
+    counts = await run_blocking(env.archive.job_counts)
+    assert counts["import"]["done"] >= 1
+    env.clock.advance(days=31)
+    await env.drain()
+    counts = await run_blocking(env.archive.job_counts)
+    assert "import" not in counts and "discovery" not in counts
+    assert counts["full_check"]["done"] >= 1  # recent jobs are kept
 
 
 # ---------------------------------------------------------------------------

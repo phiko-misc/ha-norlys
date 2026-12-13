@@ -159,7 +159,7 @@ async def ws_overview(
     status = runtime.engine.status
     settings = await hass.async_add_executor_job(_settings, runtime.archive)
     progress = asdict(data.progress)
-    for key in ("completed_at", "full_check_last"):
+    for key in ("completed_at", "full_check_last", "full_check_retry_at"):
         progress[key] = _iso(progress[key])
     connection.send_result(
         msg["id"],
@@ -332,6 +332,7 @@ async def ws_request_full_check(
     runtime = _runtime(hass, connection, msg)
     if runtime is None:
         return
-    await runtime.engine.async_request_full_check()
+    accepted = await runtime.engine.async_request_full_check()
     runtime.coordinator.async_schedule_publish()
-    connection.send_result(msg["id"], {"ok": True})
+    # accepted is False when a full check is already running (it covers this).
+    connection.send_result(msg["id"], {"ok": True, "accepted": accepted})

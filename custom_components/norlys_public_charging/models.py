@@ -22,11 +22,12 @@ class InvalidChargeError(ValueError):
 
 
 def account_key_for(user_id: int) -> str:
-    """Stable, non-reversible account key derived from the Monta user id.
+    """Stable account key derived from the Monta user id (a pseudonym).
 
     Used as config entry unique id and in the archive file name so the raw
-    Monta account identifier never appears in file names, entity ids or
-    diagnostics.
+    Monta account identifier does not appear in file names, entity ids or
+    diagnostics. It is not a secret: a numeric user id could be recovered by
+    trying candidate ids, so it must not be relied on for confidentiality.
     """
     digest = hashlib.sha256(f"norlys_public_charging:{int(user_id)}".encode()).hexdigest()
     return digest[:20]

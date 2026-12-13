@@ -6,6 +6,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.service import async_register_admin_service
 import voluptuous as vol
 
 from .const import ATTR_CONFIG_ENTRY_ID, DOMAIN, SERVICE_REQUEST_FULL_CHECK
@@ -37,6 +38,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         await entry.runtime_data.engine.async_request_full_check()
         entry.runtime_data.coordinator.async_schedule_publish()
 
-    hass.services.async_register(
-        DOMAIN, SERVICE_REQUEST_FULL_CHECK, _request_full_check, schema=SERVICE_SCHEMA
+    # Administrators only: a full check uses the account's request budget.
+    async_register_admin_service(
+        hass, DOMAIN, SERVICE_REQUEST_FULL_CHECK, _request_full_check, schema=SERVICE_SCHEMA
     )

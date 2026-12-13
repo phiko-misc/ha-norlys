@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from email.utils import parsedate_to_datetime
@@ -126,11 +126,15 @@ class _UnauthorizedError(MontaError):
 
 @dataclass(frozen=True, slots=True)
 class TokenState:
-    """Access and refresh token as returned by /auth/token and /auth/refresh."""
+    """Access and refresh token as returned by /auth/token and /auth/refresh.
 
-    access_token: str
+    The tokens themselves are excluded from ``repr`` so they never end up in
+    logs or tracebacks.
+    """
+
+    access_token: str = field(repr=False)
     access_expires: datetime
-    refresh_token: str | None
+    refresh_token: str | None = field(repr=False)
     refresh_expires: datetime | None
     user_id: int | None = None
     application_id: int | None = None
@@ -425,9 +429,22 @@ class MontaClient:
             body = await self._request(
                 "POST", API_REFRESH_PATH, json_body={"refreshToken": refresh_token}
             )
-        except (_UnauthorizedError, MontaBadRequestError):
+        except (_UnauthorizedError, MontaAuthError):
             _LOGGER.debug("Refresh token rejected; falling back to client credentials")
             return None
+        except (MontaRateLimitError, MontaConnectionError, MontaResponseError):
+            # Transient: do not burn a login on a temporary problem.
+            raise
+        except MontaApiError as err:
+            if err.status is not None and 400 <= err.status < 500:
+                # Any other client error means this refresh token cannot be
+                # used; client credentials may still work.
+                _LOGGER.debug(
+                    "Refresh failed with HTTP %s; falling back to client credentials",
+                    err.status,
+                )
+                return None
+            raise
         tokens = _parse_token_response(body, self._now())
         if tokens.user_id is None and self._tokens is not None:
             tokens = replace(
@@ -439,16 +456,21 @@ class MontaClient:
         await self._store_tokens(tokens)
         return tokens
 
-    async def _access_token(self, *, force_new: bool = False) -> str:
-        """Return a valid access token; only one refresh/login runs at a time."""
-        stale = self._tokens.access_token if self._tokens else None
+    async def _access_token(self, *, rejected: str | None = None) -> str:
+        """Return a valid access token; only one refresh/login runs at a time.
+
+        ``rejected`` is a token the server just refused: it is never returned
+        again, but a token another caller obtained meanwhile is reused.
+        """
         async with self._token_lock:
             tokens = self._tokens
             now = self._now()
-            if tokens is not None and tokens.access_valid(now):
-                # Another caller may have refreshed while we waited.
-                if not force_new or tokens.access_token != stale:
-                    return tokens.access_token
+            if (
+                tokens is not None
+                and tokens.access_valid(now)
+                and tokens.access_token != rejected
+            ):
+                return tokens.access_token
             if tokens is not None and tokens.refresh_valid(now) and tokens.refresh_token:
                 refreshed = await self._refresh(tokens.refresh_token)
                 if refreshed is not None:
@@ -461,7 +483,7 @@ class MontaClient:
             return await self._request(method, path, access_token=token, **kwargs)
         except _UnauthorizedError:
             # Token rejected before its documented expiry: get a new one once.
-            token = await self._access_token(force_new=True)
+            token = await self._access_token(rejected=token)
             try:
                 return await self._request(method, path, access_token=token, **kwargs)
             except _UnauthorizedError as err:

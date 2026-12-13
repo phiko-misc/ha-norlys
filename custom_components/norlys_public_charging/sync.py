@@ -36,6 +36,7 @@ from .api import (
     MontaConnectionError,
     MontaError,
     MontaNotFoundError,
+    MontaPermissionError,
     MontaRateLimitError,
     PageMeta,
 )
@@ -82,6 +83,25 @@ STALE_RESUME_AFTER = timedelta(hours=1)
 FAILED_WINDOW_COOLDOWN = timedelta(hours=24)
 MAX_ROLLING_ATTEMPTS = 3
 MAX_JOB_ERRORS = 8
+# A failed discovery/import/probe job is retried after an escalating pause
+# (1 h, 2 h, 4 h, ... at most 24 h) instead of immediately.
+FAILED_JOB_LOOKBACK = timedelta(days=7)
+FAILED_JOB_BASE_COOLDOWN = timedelta(hours=1)
+FAILED_JOB_MAX_COOLDOWN = timedelta(hours=24)
+# After this many failed jobs for the same month the import moves on; the
+# month stays unverified and gap repair retries it later.
+IMPORT_SKIP_AFTER_FAILED_JOBS = 3
+# A full check with failed months is repeated after 1, 2, 4, ... days (at most
+# the regular interval) instead of being reported as completed.
+FULL_CHECK_RETRY_BASE = timedelta(days=1)
+JOB_RETENTION = timedelta(days=30)
+CLEANUP_INTERVAL = timedelta(days=1)
+OPEN_CHECK_ERROR_BASE = timedelta(minutes=30)
+OPEN_CHECK_ERROR_MAX = timedelta(hours=24)
+# After an authentication failure the worker pauses (a re-authentication flow
+# is started) and then tries again, so a misjudged temporary 401 cannot stop
+# background work for good.
+AUTH_RETRY_AFTER = timedelta(minutes=30)
 
 META_IMPORT_STATE = "import_state"
 META_IMPORT_TOTAL = "import_total"
@@ -96,6 +116,10 @@ META_FULL_RUN = "full_check_run_id"
 META_FULL_TOTAL = "full_check_total"
 META_FULL_LAST = "full_check_completed_at"
 META_FULL_REQUESTED = "full_check_requested"
+META_FULL_FAILED = "full_check_failed_windows"
+META_FULL_FAILED_RUNS = "full_check_failed_runs"
+META_FULL_RETRY_AT = "full_check_retry_at"
+META_IMPORT_SKIPPED = "import_skipped_windows"
 
 
 class PaginationError(MontaError):
@@ -172,6 +196,9 @@ class ImportProgress:
     full_check_last: datetime | None
     full_check_requested: bool
     failed_jobs: int
+    full_check_failed_windows: tuple[str, ...] = ()
+    full_check_retry_at: datetime | None = None
+    import_skipped_windows: tuple[str, ...] = ()
 
 
 class SyncEngine:
@@ -202,6 +229,8 @@ class SyncEngine:
         self._wake = asyncio.Event()
         self._stopping = False
         self._rolling_lock = asyncio.Lock()
+        self._open_check_errors: dict[int, int] = {}
+        self._last_cleanup: datetime | None = None
 
     # -- helpers -----------------------------------------------------------------
 
@@ -352,6 +381,7 @@ class SyncEngine:
         failed = sum(kinds.get("failed", 0) for kinds in counts.values())
         completed = meta.get(META_IMPORT_DONE_AT)
         full_last = meta.get(META_FULL_LAST)
+        retry_at = meta.get(META_FULL_RETRY_AT)
         return ImportProgress(
             state=meta.get(META_IMPORT_STATE, IMPORT_PENDING),
             windows_done=int(meta.get(META_IMPORT_WINDOWS, 0)),
@@ -365,12 +395,30 @@ class SyncEngine:
             full_check_last=datetime.fromisoformat(full_last) if full_last else None,
             full_check_requested=bool(meta.get(META_FULL_REQUESTED)),
             failed_jobs=failed,
+            full_check_failed_windows=tuple(meta.get(META_FULL_FAILED) or ()),
+            full_check_retry_at=datetime.fromisoformat(retry_at) if retry_at else None,
+            import_skipped_windows=tuple(meta.get(META_IMPORT_SKIPPED) or ()),
         )
 
-    async def async_request_full_check(self) -> None:
-        """Request a full check (runs as background jobs)."""
-        await self._run(lambda: self.archive.set_meta({META_FULL_REQUESTED: True}))
-        self.wake()
+    async def async_request_full_check(self) -> bool:
+        """Request a full check (runs as background jobs).
+
+        Returns False if a full check is already running: the request is then
+        covered by that run and nothing is queued.
+        """
+
+        def request() -> bool:
+            if self.archive.get_meta(META_FULL_RUN) is not None:
+                return False
+            self.archive.set_meta({META_FULL_REQUESTED: True})
+            return True
+
+        accepted: bool = await self._run(request)
+        if accepted:
+            self.wake()
+        else:
+            _LOGGER.info("A full check is already running; it covers this request")
+        return accepted
 
     # -- background worker ---------------------------------------------------------
 
@@ -384,9 +432,11 @@ class SyncEngine:
                 except MontaAuthError:
                     self.status.auth_failed = True
                     self._record_error(ERROR_AUTH, self._now())
+                    self.status.last_background_error = ERROR_AUTH
                     if self._on_auth_failed is not None:
                         self._on_auth_failed()
-                    return
+                    await self._wait(AUTH_RETRY_AFTER.total_seconds())
+                    continue
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -405,9 +455,16 @@ class SyncEngine:
         earliest = await self._run(self.archive.earliest_not_before)
         if earliest is not None:
             timeout = min(timeout, max(1.0, (earliest - now).total_seconds()))
+        await self._wait(timeout)
+
+    async def _wait(self, seconds: float) -> None:
+        """Sleep until woken (new request, options changed, stop) or ``seconds`` passed."""
         self.status.background_busy = False
+        if self._stopping:
+            return
         try:
-            await asyncio.wait_for(self._wake.wait(), timeout=timeout)
+            async with asyncio.timeout(seconds):
+                await self._wake.wait()
         except TimeoutError:
             pass
         self._wake.clear()
@@ -415,6 +472,7 @@ class SyncEngine:
     async def _step(self) -> bool:
         """Do at most one API request. Returns True if work was done."""
         now = _seconds(self._now())
+        await self._cleanup(now)
         await self._ensure_jobs(now)
         job = await self._run(self.archive.next_job, now)
         if job is not None and job.kind in (KIND_DISCOVERY, KIND_IMPORT, KIND_PROBE):
@@ -425,17 +483,43 @@ class SyncEngine:
             return await self._run_job(job, now)
         return False
 
+    async def _cleanup(self, now: datetime) -> None:
+        """Delete finished jobs older than JOB_RETENTION (at most once a day)."""
+        if self._last_cleanup is not None and now - self._last_cleanup < CLEANUP_INTERVAL:
+            return
+        self._last_cleanup = now
+        removed = await self._run(lambda: self.archive.cleanup_jobs(now - JOB_RETENTION))
+        if removed:
+            _LOGGER.debug("Removed %d finished background job(s)", removed)
+
+    async def _failure_backoff(
+        self, kind: str, window_key: str | None, now: datetime
+    ) -> tuple[int, datetime | None]:
+        """Recent failures of a job and until when a new attempt must wait."""
+        count, last = await self._run(
+            lambda: self.archive.recent_failures(kind, window_key, now - FAILED_JOB_LOOKBACK)
+        )
+        if not count or last is None:
+            return count, None
+        delay = min(
+            FAILED_JOB_MAX_COOLDOWN, FAILED_JOB_BASE_COOLDOWN * 2 ** min(count - 1, 10)
+        )
+        until = last + delay
+        return count, until if until > now else None
+
     async def _ensure_jobs(self, now: datetime) -> None:
         """Create the next background jobs from persisted state (no requests)."""
         meta: dict[str, Any] = await self._run(self.archive.get_all_meta)
         state = meta.get(META_IMPORT_STATE, IMPORT_PENDING)
         if state == IMPORT_PENDING:
+            _count, not_before = await self._failure_backoff(KIND_DISCOVERY, None, now)
             await self._run(
                 lambda: self.archive.create_job(
                     KIND_DISCOVERY,
                     now,
                     from_utc=datetime(IMPORT_FLOOR_YEAR, 1, 1, tzinfo=UTC),
                     to_utc=now,
+                    not_before=not_before,
                 )
             )
             return
@@ -443,6 +527,12 @@ class SyncEngine:
             next_window = meta.get(META_IMPORT_NEXT)
             import_to = datetime.fromisoformat(meta[META_IMPORT_TO])
             if next_window and meta.get(META_IMPORT_EMPTY, 0) < EMPTY_WINDOWS_BEFORE_PROBE:
+                failures, not_before = await self._failure_backoff(
+                    KIND_IMPORT, next_window, now
+                )
+                if failures >= IMPORT_SKIP_AFTER_FAILED_JOBS:
+                    await self._skip_import_window(meta, next_window, now)
+                    return
                 start, end = month_bounds_utc(next_window, self.tz)
                 await self._run(
                     lambda: self.archive.create_job(
@@ -451,10 +541,12 @@ class SyncEngine:
                         window_key=next_window,
                         from_utc=start,
                         to_utc=min(end, import_to),
+                        not_before=not_before,
                     )
                 )
             elif next_window:
                 # Many empty months in a row: ask whether anything older exists.
+                _count, not_before = await self._failure_backoff(KIND_PROBE, next_window, now)
                 start = month_bounds_utc(add_months(next_window, 1), self.tz)[0]
                 await self._run(
                     lambda: self.archive.create_job(
@@ -463,6 +555,7 @@ class SyncEngine:
                         window_key=next_window,
                         from_utc=datetime(IMPORT_FLOOR_YEAR, 1, 1, tzinfo=UTC),
                         to_utc=start,
+                        not_before=not_before,
                     )
                 )
             return
@@ -493,25 +586,19 @@ class SyncEngine:
 
         run_id = meta.get(META_FULL_RUN)
         if run_id is None:
-            last = meta.get(META_FULL_LAST) or meta.get(META_IMPORT_DONE_AT)
-            due = (
-                last is None
-                or now - datetime.fromisoformat(last) >= timedelta(days=self.full_check_days)
-            )
+            retry_at = meta.get(META_FULL_RETRY_AT)
+            if retry_at:
+                # The last run had failed months: retry on its own schedule.
+                due = now >= datetime.fromisoformat(retry_at)
+            else:
+                last = meta.get(META_FULL_LAST) or meta.get(META_IMPORT_DONE_AT)
+                due = last is None or now - datetime.fromisoformat(last) >= timedelta(
+                    days=self.full_check_days
+                )
             if meta.get(META_FULL_REQUESTED) or due:
                 await self._start_full_check(now, oldest, current)
         elif not any(job.kind == KIND_FULL_CHECK for job in active):
-            await self._run(
-                lambda: self.archive.set_meta(
-                    {
-                        META_FULL_RUN: None,
-                        META_FULL_LAST: now.isoformat(),
-                        META_FULL_REQUESTED: None,
-                    }
-                )
-            )
-            _LOGGER.info("Full check of the charging archive completed")
-            self._notify(None)
+            await self._finish_full_check(meta, run_id, now)
 
     async def _start_full_check(self, now: datetime, oldest: str, current: str) -> None:
         run_id = now.isoformat()
@@ -529,11 +616,77 @@ class SyncEngine:
                     run_id=run_id,
                 )
             self.archive.set_meta(
-                {META_FULL_RUN: run_id, META_FULL_TOTAL: len(months), META_FULL_REQUESTED: None}
+                {
+                    META_FULL_RUN: run_id,
+                    META_FULL_TOTAL: len(months),
+                    META_FULL_REQUESTED: None,
+                    META_FULL_RETRY_AT: None,
+                }
             )
 
         await self._run(create)
         _LOGGER.info("Started full check of %d month(s) of charging history", len(months))
+
+    async def _finish_full_check(self, meta: dict[str, Any], run_id: str, now: datetime) -> None:
+        failed: list[str] = await self._run(lambda: self.archive.failed_jobs_in_run(run_id))
+        update: dict[str, Any] = {META_FULL_RUN: None}
+        if failed:
+            runs = int(meta.get(META_FULL_FAILED_RUNS) or 0) + 1
+            delay = min(
+                timedelta(days=self.full_check_days),
+                FULL_CHECK_RETRY_BASE * 2 ** min(runs - 1, 8),
+            )
+            update |= {
+                META_FULL_FAILED: failed,
+                META_FULL_FAILED_RUNS: runs,
+                META_FULL_RETRY_AT: (now + delay).isoformat(),
+            }
+            _LOGGER.warning(
+                "Full check finished, but %d month(s) could not be read consistently "
+                "and were not re-checked; trying again in %s",
+                len(failed),
+                delay,
+            )
+        else:
+            update |= {
+                META_FULL_LAST: now.isoformat(),
+                META_FULL_FAILED: None,
+                META_FULL_FAILED_RUNS: None,
+                META_FULL_RETRY_AT: None,
+            }
+            _LOGGER.info("Full check of the charging archive completed")
+        await self._run(lambda: self.archive.set_meta(update))
+        self._notify(None)
+
+    async def _skip_import_window(
+        self, meta: dict[str, Any], window: str, now: datetime
+    ) -> None:
+        """Move the import past a month that could not be read consistently."""
+        skipped = [str(month) for month in meta.get(META_IMPORT_SKIPPED) or []]
+        if window not in skipped:
+            skipped.append(window)
+        year, _ = parse_month(window)
+        update: dict[str, Any] = {
+            META_IMPORT_SKIPPED: skipped,
+            META_IMPORT_WINDOWS: int(meta.get(META_IMPORT_WINDOWS, 0)) + 1,
+            META_IMPORT_OLDEST: window,
+        }
+        if year <= IMPORT_FLOOR_YEAR:
+            update |= {
+                META_IMPORT_STATE: IMPORT_COMPLETE,
+                META_IMPORT_NEXT: None,
+                META_IMPORT_DONE_AT: now.isoformat(),
+            }
+        else:
+            update[META_IMPORT_NEXT] = add_months(window, -1)
+        await self._run(lambda: self.archive.set_meta(update))
+        _LOGGER.warning(
+            "History import could not read month %s consistently after %d attempts; "
+            "continuing with older months. The month stays unverified and is "
+            "retried later by gap repair",
+            window,
+            IMPORT_SKIP_AFTER_FAILED_JOBS,
+        )
 
     # -- one job step --------------------------------------------------------------
 
@@ -741,16 +894,28 @@ class SyncEngine:
             retry_at = now + timedelta(seconds=err.retry_after)
             self.status.rate_limited_until = retry_at
             self._record_error(ERROR_RATE_LIMITED, now)
-            await self._run(lambda: self.archive.schedule_open_check(charge_id, retry_at))
+            await self._run(
+                lambda: self.archive.schedule_open_check(charge_id, retry_at, checked=False)
+            )
             return True
-        except (MontaConnectionError, MontaApiError) as err:
+        except (MontaConnectionError, MontaApiError, MontaPermissionError) as err:
+            # A failed check does not advance the session's check schedule;
+            # repeated errors back off (30 min, 1 h, 2 h, ... at most 24 h).
+            # A 403 for a single charge is not treated as an expired login:
+            # the rolling sync would detect a real permission problem.
             self._record_error(
                 ERROR_CONNECTION if isinstance(err, MontaConnectionError) else ERROR_API, now
             )
+            errors = self._open_check_errors.get(charge_id, 0) + 1
+            self._open_check_errors[charge_id] = errors
+            retry_at = now + min(
+                OPEN_CHECK_ERROR_MAX, OPEN_CHECK_ERROR_BASE * 2 ** min(errors - 1, 10)
+            )
             await self._run(
-                lambda: self.archive.schedule_open_check(charge_id, now + timedelta(minutes=30))
+                lambda: self.archive.schedule_open_check(charge_id, retry_at, checked=False)
             )
             return True
+        self._open_check_errors.pop(charge_id, None)
         if payload is not None:
             try:
                 record = parse_charge(payload)

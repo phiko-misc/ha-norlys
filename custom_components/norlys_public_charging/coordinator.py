@@ -9,6 +9,11 @@ One coordinator per config entry. It
 * never turns a temporary network problem into an unavailable integration,
   a re-authentication or a history reset: the archive stays the source and
   the stale-data indicator shows that the data is not current.
+
+No lock is held while a request waits for the rate limiter or a write waits
+for a running backup: publishing, settings changes and unloading never wait
+for the network. Unloading cancels the coordinator's own tasks and then
+closes the archive, which also releases a writer that waits for a backup.
 """
 
 from __future__ import annotations
@@ -29,7 +34,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .api import MontaAuthError, MontaClient, MontaError
-from .archive import Archive, CommitStats
+from .archive import Archive, ArchiveClosedError, CommitStats
 from .const import DOMAIN
 from .ratelimit import RateLimiter
 from .snapshot import Snapshot, build_snapshot
@@ -95,6 +100,7 @@ class NorlysCoordinator(DataUpdateCoordinator[NorlysData]):
         engine: SyncEngine,
         tz: ZoneInfo,
         *,
+        limiter: RateLimiter,
         scan_interval: timedelta,
         stale_after: timedelta,
     ) -> None:
@@ -110,11 +116,13 @@ class NorlysCoordinator(DataUpdateCoordinator[NorlysData]):
         self.archive = archive
         self.engine = engine
         self.tz = tz
+        self.limiter = limiter
         self.stale_after = stale_after
-        self._update_lock = asyncio.Lock()
         self._closing = False
         self._first_done = False
-        self._sync_task: asyncio.Task[None] | None = None
+        self._sync_tasks: set[asyncio.Task[None]] = set()
+        self._stats_task: asyncio.Task[None] | None = None
+        self._stats_rerun = False
         self._stats_dirty = True
         self.on_statistics: Callable[[], Awaitable[None]] | None = None
         self._publish_debouncer: Debouncer[Any] = Debouncer(
@@ -129,7 +137,7 @@ class NorlysCoordinator(DataUpdateCoordinator[NorlysData]):
             _LOGGER,
             cooldown=STATISTICS_COOLDOWN,
             immediate=True,
-            function=self._async_export_statistics,
+            function=self._async_start_statistics_export,
         )
 
     # -- update --------------------------------------------------------------------
@@ -139,25 +147,36 @@ class NorlysCoordinator(DataUpdateCoordinator[NorlysData]):
         async with asyncio.timeout(timeout):
             await self.engine.async_rolling_sync()
 
+    def _current_or_fail(self) -> NorlysData:
+        """Keep the last data while unloading (no error is logged for it)."""
+        if self.data is not None:
+            return self.data
+        raise UpdateFailed("Norlys Opladning is unloading")
+
     async def _async_update_data(self) -> NorlysData:
         """Run the rolling sync and rebuild the snapshot from the archive."""
-        async with self._update_lock:
-            if self._closing:
-                raise UpdateFailed("Norlys Opladning is unloading")
+        if self._closing:
+            return self._current_or_fail()
+        if (paused := self.limiter.paused_for) > 0:
+            # Monta asked us to wait (HTTP 429): do not queue a request that
+            # would only wait for the limiter; show the archive instead.
+            _LOGGER.debug("Rate limited for %.0f s more; showing archived data", paused)
+            self._first_done = True
+        else:
             task = self.config_entry.async_create_background_task(
                 self.hass, self._async_sync_once(), f"{DOMAIN} rolling sync"
             )
-            self._sync_task = task
+            self._sync_tasks.add(task)
             try:
                 await asyncio.wait((task,))
             except asyncio.CancelledError:
                 task.cancel()
                 raise
             finally:
-                self._sync_task = None
+                self._sync_tasks.discard(task)
                 self._first_done = True
             if task.cancelled() or self._closing:
-                raise UpdateFailed("Norlys Opladning is unloading")
+                return self._current_or_fail()
             err = task.exception()
             if isinstance(err, MontaAuthError):
                 raise ConfigEntryAuthFailed(
@@ -173,7 +192,12 @@ class NorlysCoordinator(DataUpdateCoordinator[NorlysData]):
                 _LOGGER.debug("Rolling sync failed (%s); showing archived data", err)
             elif err is not None:
                 raise err
+        try:
             return await self._async_build_data()
+        except ArchiveClosedError:
+            if self._closing:
+                return self._current_or_fail()
+            raise
 
     async def _async_build_data(self) -> NorlysData:
         now = dt_util.utcnow()
@@ -208,23 +232,47 @@ class NorlysCoordinator(DataUpdateCoordinator[NorlysData]):
         await self._async_publish_now()
 
     async def _async_publish_now(self) -> None:
-        async with self._update_lock:
+        if self._closing:
+            return
+        try:
+            data = await self._async_build_data()
+        except ArchiveClosedError:
             if self._closing:
                 return
-            data = await self._async_build_data()
-            # Do not call async_set_updated_data: it would reset the refresh
-            # schedule and postpone the next rolling sync.
-            self.data = data
-            self.async_update_listeners()
+            raise
+        if self._closing:
+            return
+        # Do not call async_set_updated_data: it would reset the refresh
+        # schedule and postpone the next rolling sync.
+        self.data = data
+        self.async_update_listeners()
+
+    async def _async_start_statistics_export(self) -> None:
+        """Export statistics in a tracked task (it may wait for a backup)."""
+        if self._closing or self.on_statistics is None:
+            return
+        if self._stats_task is not None and not self._stats_task.done():
+            self._stats_rerun = True
+            return
+        self._stats_task = self.config_entry.async_create_background_task(
+            self.hass, self._async_export_statistics(), f"{DOMAIN} statistics export"
+        )
 
     async def _async_export_statistics(self) -> None:
-        async with self._update_lock:
-            if self._closing or self.on_statistics is None:
-                return
+        while not self._closing and self.on_statistics is not None:
+            self._stats_rerun = False
             try:
                 await self.on_statistics()
+            except asyncio.CancelledError:
+                raise
+            except ArchiveClosedError:
+                if self._closing:
+                    return
+                _LOGGER.exception("Could not update long-term statistics")
             except Exception:
                 _LOGGER.exception("Could not update long-term statistics")
+            if not self._stats_rerun:
+                return
 
     @callback
     def async_mark_statistics_dirty(self) -> None:
@@ -235,12 +283,21 @@ class NorlysCoordinator(DataUpdateCoordinator[NorlysData]):
     # -- shutdown ------------------------------------------------------------------
 
     async def async_close(self) -> None:
-        """Stop polling and wait until no update uses the archive any more."""
+        """Stop polling and cancel this coordinator's own tasks.
+
+        Nothing here waits for the network or for a backup: a request that
+        waits for the rate limiter is cancelled, and an archive write that
+        waits for a backup is released when the archive is closed.
+        """
         self._closing = True
         await self.async_shutdown()
         self._publish_debouncer.async_shutdown()
         self._stats_debouncer.async_shutdown()
-        if self._sync_task is not None:
-            self._sync_task.cancel()
-        async with self._update_lock:
-            pass
+        tasks: list[asyncio.Task[None]] = list(self._sync_tasks)
+        if self._stats_task is not None:
+            tasks.append(self._stats_task)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            # asyncio.wait does not re-raise the tasks' CancelledError.
+            await asyncio.wait(tasks)

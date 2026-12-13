@@ -117,13 +117,16 @@ async def test_new_month_never_reuses_last_months_rate(
     await set_surcharge(hass, runtime, "2026-11", "1.35")
 
     # December: no sessions yet, a known 0 kWh, but no surcharge rate for December.
+    # The November rate is not reused: the rate stays unknown. With 0 package
+    # kWh used the surcharge is 0 whatever the rate is, so the total is known.
     assert _dec(hass, config_entry, "month_energy") == Decimal("0")
     assert _dec(hass, config_entry, "package_remaining") == Decimal("250")
     rate = entity_id(hass, "sensor", config_entry, "energy_surcharge_rate")
     assert state_value(hass, rate) == STATE_UNKNOWN
-    assert state_value(hass, entity_id(hass, "sensor", config_entry, "total_estimate")) == (
-        STATE_UNKNOWN
-    )
+    assert _dec(hass, config_entry, "energy_surcharge") == Decimal("0")
+    assert _dec(hass, config_entry, "total_estimate") == Decimal("499")
+    status = hass.states.get(entity_id(hass, "sensor", config_entry, "calculation_status"))
+    assert "surcharge_missing" not in status.attributes["issues"]
     # November is still available as the previous month.
     assert _dec(hass, config_entry, "previous_month_total") == Decimal("1650.87")
 

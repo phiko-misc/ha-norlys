@@ -698,22 +698,27 @@ class Archive:
         else:
             newer = stored_fetched is None or fetched_at >= stored_fetched
 
-        if row["missing_since"] is not None:
-            # Returned by the API again: no longer missing.
+        # Returned by the API again: no longer missing - unless the flag was
+        # set by a pass that ran after this item was fetched (a slow job
+        # committing older pages must not undo a newer observation).
+        missing_since = parse_datetime(row["missing_since"])
+        keep_missing = missing_since is not None and missing_since > fetched_at
+        missing_value = row["missing_since"] if keep_missing else None
+        if missing_since is not None and not keep_missing:
             stats.missing_cleared += 1
             stats.changed_ids.add(record.charge_id)
         if not newer:
             conn.execute(
-                "UPDATE charges SET last_seen_at = ?, missing_since = NULL WHERE charge_id = ?",
-                (now_iso, record.charge_id),
+                "UPDATE charges SET last_seen_at = ?, missing_since = ? WHERE charge_id = ?",
+                (now_iso, missing_value, record.charge_id),
             )
             stats.stale += 1
             return
         if row["raw_json"] == raw_json:
             conn.execute(
-                "UPDATE charges SET last_seen_at = ?, missing_since = NULL, fetched_at = ? "
+                "UPDATE charges SET last_seen_at = ?, missing_since = ?, fetched_at = ? "
                 "WHERE charge_id = ?",
-                (now_iso, fetched_iso, record.charge_id),
+                (now_iso, missing_value, fetched_iso, record.charge_id),
             )
             stats.unchanged += 1
             return
@@ -756,8 +761,8 @@ class Archive:
             "stopped_ts = ?, state = ?, consumed_kwh = ?, price = ?, currency = ?, "
             "stop_reason = ?, failure_reason = ?, charge_point_id = ?, "
             "human_readable_id = ?, raw_json = ?, fetched_at = ?, last_seen_at = ?, "
-            "missing_since = NULL WHERE charge_id = ?",
-            (*values, now_iso, record.charge_id),
+            "missing_since = ? WHERE charge_id = ?",
+            (*values, now_iso, missing_value, record.charge_id),
         )
         if record.state == FINAL_STATE:
             conn.execute(
@@ -869,13 +874,19 @@ class Archive:
             return cur.rowcount > 0
 
     @_writer
-    def schedule_open_check(self, charge_id: int, next_check_at: datetime) -> None:
-        """Record that an open session was checked and when to check again."""
+    def schedule_open_check(
+        self, charge_id: int, next_check_at: datetime, *, checked: bool = True
+    ) -> None:
+        """Record when to check an open session again.
+
+        ``checked`` is False when the check could not be made (network, rate
+        limit, API error): the session's check schedule then does not advance.
+        """
         with self._tx() as conn:
             conn.execute(
-                "UPDATE charges SET open_checks = open_checks + 1, next_open_check_at = ? "
+                "UPDATE charges SET open_checks = open_checks + ?, next_open_check_at = ? "
                 "WHERE charge_id = ?",
-                (_iso(next_check_at), charge_id),
+                (1 if checked else 0, _iso(next_check_at), charge_id),
             )
 
     @_writer
@@ -1223,6 +1234,32 @@ class Archive:
         }
 
     @_reader
+    def recent_failures(
+        self, kind: str, window_key: str | None, since: datetime
+    ) -> tuple[int, datetime | None]:
+        """Number of failed jobs of ``kind`` for a window since a time, and the latest."""
+        assert self._conn is not None
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n, MAX(updated_at) AS last FROM jobs WHERE kind = ? "
+            "AND status = ? AND window_key IS ? AND updated_at >= ?",
+            (kind, JOB_FAILED, window_key, _iso(since)),
+        ).fetchone()
+        return int(row["n"]), parse_datetime(row["last"])
+
+    @_reader
+    def failed_jobs_in_run(self, run_id: str) -> list[str]:
+        """Windows whose job of a full-check run failed."""
+        assert self._conn is not None
+        return sorted(
+            row["window_key"]
+            for row in self._conn.execute(
+                "SELECT window_key FROM jobs WHERE run_id = ? AND status = ? "
+                "AND window_key IS NOT NULL",
+                (run_id, JOB_FAILED),
+            )
+        )
+
+    @_reader
     def staged_count(self, job_id: int) -> int:
         """Number of staged items for a job."""
         assert self._conn is not None
@@ -1288,8 +1325,8 @@ class Archive:
         """stage_page, turning duplicate ids into a PAGE_DUPLICATE outcome."""
         try:
             return self.stage_page(job_id, page, **kwargs)
-        except _DuplicateItem as err:
-            return PageOutcome(PAGE_DUPLICATE, detail=f"duplicate_id:{err.charge_id}")
+        except _DuplicateItem:
+            return PageOutcome(PAGE_DUPLICATE, detail="duplicate_id")
         except InvalidChargeError:
             return PageOutcome(PAGE_INCONSISTENT, detail="invalid_item")
 

@@ -51,7 +51,10 @@ const STRINGS = {
     full_check: "Fuld kontrol",
     request_full_check: "Anmod om fuld kontrol",
     full_check_requested: "Fuld kontrol er anmodet og kører i baggrunden.",
+    full_check_already_running: "En fuld kontrol kører allerede og dækker anmodningen.",
     full_check_running: "Fuld kontrol i gang: {remaining} af {total} måneder tilbage",
+    full_check_failed: "Seneste fulde kontrol kunne ikke læse {months} konsistent. Ny kontrol: {date}.",
+    import_skipped: "Importen kunne ikke læse {months} konsistent; måneden prøves igen senere.",
     export_csv: "Eksportér CSV",
     export_excel: "CSV til dansk Excel",
     export_all: "Hele historikken",
@@ -167,7 +170,10 @@ const STRINGS = {
     full_check: "Full check",
     request_full_check: "Request full check",
     full_check_requested: "A full check was requested and runs in the background.",
+    full_check_already_running: "A full check is already running and covers this request.",
     full_check_running: "Full check running: {remaining} of {total} months left",
+    full_check_failed: "The last full check could not read {months} consistently. Next check: {date}.",
+    import_skipped: "The import could not read {months} consistently; the month is retried later.",
     export_csv: "Export CSV",
     export_excel: "CSV for Danish Excel",
     export_all: "Whole history",
@@ -514,8 +520,10 @@ class NorlysPublicChargingPanel extends HTMLElement {
 
   async _requestFullCheck() {
     try {
-      await this._ws({ type: `${DOMAIN}/request_full_check` });
-      this._state.notice = this._t("full_check_requested");
+      const result = await this._ws({ type: `${DOMAIN}/request_full_check` });
+      this._state.notice = this._t(
+        result && result.accepted === false ? "full_check_already_running" : "full_check_requested"
+      );
       this._state.overview = await this._ws({ type: `${DOMAIN}/overview` });
       this._render();
     } catch (err) {
@@ -692,6 +700,20 @@ class NorlysPublicChargingPanel extends HTMLElement {
           })
         )}</p>`
       : `<p class="muted">${esc(this._t("full_check"))}: ${this._date(progress.full_check_last)}</p>`;
+    const failedMonths = progress.full_check_failed_windows || [];
+    const skippedMonths = progress.import_skipped_windows || [];
+    const warnings = [
+      failedMonths.length
+        ? this._t("full_check_failed", {
+            months: failedMonths.join(", "),
+            date: this._date(progress.full_check_retry_at),
+          })
+        : "",
+      skippedMonths.length ? this._t("import_skipped", { months: skippedMonths.join(", ") }) : "",
+    ]
+      .filter(Boolean)
+      .map((text) => `<p class="badge warn">${esc(text)}</p>`)
+      .join("");
     return `
       <div class="card">
         <h2>${esc(this._t("sync"))}</h2>
@@ -706,6 +728,7 @@ class NorlysPublicChargingPanel extends HTMLElement {
         }</p>
         <p>${esc(this._t("active"))}: ${esc(o.active_charges)}</p>
         ${fullCheck}
+        ${warnings}
         <div class="actions">
           <button data-action="full-check">${esc(this._t("request_full_check"))}</button>
           <button data-action="export" data-dialect="standard">${esc(this._t("export_csv"))} · ${esc(this._t("export_all"))}</button>

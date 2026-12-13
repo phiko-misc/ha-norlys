@@ -18,6 +18,7 @@ from custom_components.norlys_public_charging.billing import (
     ISSUE_MISSING_CURRENCY,
     ISSUE_MISSING_PRICE,
     ISSUE_MISSING_STOP_TIME,
+    ISSUE_NEGATIVE_VALUE,
     ISSUE_NO_TERMS,
     ISSUE_NON_DKK_CURRENCY,
     ISSUE_SESSION_NOT_FINAL,
@@ -32,6 +33,7 @@ from custom_components.norlys_public_charging.billing import (
     MonthExtras,
     add_months,
     calculate_month,
+    is_valid_month,
     month_bounds_utc,
     month_of,
     month_range,
@@ -39,6 +41,7 @@ from custom_components.norlys_public_charging.billing import (
     terms_for_month,
     to_decimal,
 )
+from custom_components.norlys_public_charging.history import _safe_text
 from custom_components.norlys_public_charging.models import parse_charge
 
 from .fake_monta import make_charge
@@ -358,3 +361,106 @@ def test_decimal_precision_no_float_artifacts() -> None:
     result = calculate_month("2026-05", sessions, terms=[plan()], surcharges=surcharge("2026-05", "0"))
     assert result.energy_kwh == Decimal("1.0")
     assert result.recorded_price_dkk == Decimal("3.50")
+
+
+def test_unknown_state_is_not_final() -> None:
+    sessions = [_session(1, utc(2026, 5, 2, 10), "10", "30.00", state=None)]
+    result = calculate_month("2026-05", sessions, terms=[plan()], surcharges=surcharge("2026-05", "1"))
+    assert ISSUE_SESSION_NOT_FINAL in result.issues
+    assert result.not_final_count == 1
+    assert result.status == STATUS_PROVISIONAL
+
+
+def test_negative_price_is_never_used_as_an_amount() -> None:
+    sessions = [
+        _session(1, utc(2026, 5, 2, 10), "300", "1000.00"),
+        _session(2, utc(2026, 5, 3, 10), "10", "-35.00"),
+    ]
+    result = calculate_month("2026-05", sessions, terms=[plan()], surcharges=surcharge("2026-05", "1"))
+    assert ISSUE_NEGATIVE_VALUE in result.issues
+    assert result.recorded_price_dkk is None
+    # Session 2 is entirely overage with an invalid price: not a credit of 35 kr.
+    assert result.allocations[2].overage_cost is None
+    assert result.overage_cost_dkk is None
+    assert result.total_estimate_dkk is None
+    assert result.status == STATUS_UNDETERMINED
+
+
+def test_negative_price_inside_the_package_keeps_the_total_but_is_provisional() -> None:
+    sessions = [_session(1, utc(2026, 5, 2, 10), "10", "-35.00")]
+    result = calculate_month("2026-05", sessions, terms=[plan()], surcharges=surcharge("2026-05", "1"))
+    assert result.total_estimate_dkk == Decimal("509.00")
+    assert result.status == STATUS_PROVISIONAL
+
+
+@pytest.mark.parametrize("currency", [None, "", "EUR"])
+def test_zero_price_needs_no_currency(currency: str | None) -> None:
+    sessions = [
+        _session(1, utc(2026, 5, 2, 10), "100", "350.00"),
+        _session(2, utc(2026, 5, 3, 10), "0", "0", currency=currency),
+    ]
+    result = calculate_month("2026-05", sessions, terms=[plan()], surcharges=surcharge("2026-05", "1"))
+    assert result.recorded_price_dkk == Decimal("350.00")
+    assert ISSUE_MISSING_CURRENCY not in result.issues
+    assert result.total_estimate_dkk == Decimal("599.00")
+    assert result.status == STATUS_OK
+
+
+def test_month_without_package_use_needs_no_surcharge_rate() -> None:
+    result = calculate_month("2026-05", [], terms=[plan()], surcharges={})
+    assert result.surcharge_dkk == Decimal("0")
+    assert ISSUE_SURCHARGE_MISSING not in result.issues
+    assert result.total_estimate_dkk == Decimal("499.00")
+    assert result.status == STATUS_OK
+    # With usage the missing rate is never assumed to be 0.
+    sessions = [_session(1, utc(2026, 5, 2, 10), "1", "3.50")]
+    result = calculate_month("2026-05", sessions, terms=[plan()], surcharges={})
+    assert result.surcharge_dkk is None
+    assert result.total_estimate_dkk is None
+
+
+def test_not_covered_figures_do_not_depend_on_terms() -> None:
+    sessions = [
+        _session(1, utc(2026, 5, 2, 10), "10", "30.00"),
+        _session(2, utc(2026, 5, 3, 10), "20", "80.00", covered=False),
+    ]
+    for terms in ([], [plan(confirmed=False)]):
+        result = calculate_month("2026-05", sessions, terms=terms, surcharges=surcharge("2026-05", "1"))
+        assert result.not_covered_count == 1
+        assert result.not_covered_kwh == Decimal("20")
+        assert result.not_covered_cost_dkk == Decimal("80.00")
+    sessions[1] = _session(2, utc(2026, 5, 3, 10), "20", None, covered=False)
+    result = calculate_month("2026-05", sessions, terms=[], surcharges=surcharge("2026-05", "1"))
+    assert result.not_covered_cost_dkk is None  # unknown, not 0
+
+
+@pytest.mark.parametrize(
+    ("value", "valid"),
+    [
+        ("2026-11", True),
+        ("2026-11\n", False),
+        (" 2026-11", False),
+        ("2026-13", False),
+        ("0001-01", False),
+        ("9999-12", False),
+        ("2026-1", False),
+    ],
+)
+def test_month_format_is_strict(value: str, valid: bool) -> None:
+    assert is_valid_month(value) is valid
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("=1+1", "'=1+1"),
+        ("bil;=HYPERLINK(1)", "bil;'=HYPERLINK(1)"),
+        ("bil, +cmd", "bil, '+cmd"),
+        ("linje\n@SUM(1)", "linje\n'@SUM(1)"),
+        ("  -2", "'  -2"),
+        ("Clever, betalt separat", "Clever, betalt separat"),
+        (None, ""),
+    ],
+)
+def test_csv_text_cannot_start_a_formula_in_any_dialect(text: str | None, expected: str) -> None:
+    assert _safe_text(text) == expected

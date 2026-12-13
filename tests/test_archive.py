@@ -101,6 +101,27 @@ def test_missing_from_api_is_flagged_never_deleted(archive: Archive) -> None:
     assert archive.get_charge(2).missing_since is None
 
 
+def test_older_fetched_data_does_not_clear_a_newer_missing_flag(archive: Archive) -> None:
+    later = NOW + timedelta(minutes=30)
+    archive.commit_fetched([_charge(1), _charge(2, created_at=utc(2026, 11, 6, 8))], NOW, NOW)
+    # A rolling pass at ``later`` no longer sees charge 2.
+    archive.commit_fetched([_charge(1)], later, later, verified_range=(utc(2026, 11, 1), later))
+    assert archive.get_charge(2).missing_since == later
+    # A slow job commits pages it fetched *before* that pass: the flag stays.
+    stats = archive.commit_fetched(
+        [_charge(2, created_at=utc(2026, 11, 6, 8))], NOW, later + timedelta(minutes=1)
+    )
+    assert stats.missing_cleared == 0
+    assert archive.get_charge(2).missing_since == later
+    # Seen again after the flag was set: cleared.
+    stats = archive.commit_fetched(
+        [_charge(2, created_at=utc(2026, 11, 6, 8))], later + timedelta(minutes=2),
+        later + timedelta(minutes=2),
+    )
+    assert stats.missing_cleared == 1
+    assert archive.get_charge(2).missing_since is None
+
+
 def test_charges_outside_verified_range_are_not_flagged(archive: Archive) -> None:
     archive.commit_fetched([_charge(1, created_at=utc(2026, 9, 1, 8))], NOW, NOW)
     archive.commit_fetched([], NOW, NOW, verified_range=(utc(2026, 10, 1), NOW))

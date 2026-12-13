@@ -114,8 +114,21 @@ class InvalidCredentials(Exception):
         self.error = error
 
 
-async def validate_credentials(hass: HomeAssistant, client_id: str, client_secret: str) -> int:
-    """Log in, read the user id and try one GET /charges. Returns the user id."""
+async def validate_credentials(
+    hass: HomeAssistant,
+    client_id: str,
+    client_secret: str,
+    *,
+    account_limiter: RateLimiter | None = None,
+) -> int:
+    """Log in, read the user id and try one GET /charges. Returns the user id.
+
+    ``account_limiter`` is the running entry's request budget (re-auth and
+    reconfigure): a pause Monta asked for is respected, and a new HTTP 429
+    pauses the entry too.
+    """
+    if account_limiter is not None and account_limiter.paused_for > 0:
+        raise InvalidCredentials("rate_limited")
     client = MontaClient(
         async_get_clientsession(hass),
         client_id.strip(),
@@ -131,6 +144,8 @@ async def validate_credentials(hass: HomeAssistant, client_id: str, client_secre
     except MontaAuthError as err:
         raise InvalidCredentials("invalid_auth") from err
     except MontaRateLimitError as err:
+        if account_limiter is not None:
+            account_limiter.pause(err.retry_after)
         raise InvalidCredentials("rate_limited") from err
     except (MontaConnectionError, MontaServerError) as err:
         raise InvalidCredentials("cannot_connect") from err
@@ -219,11 +234,19 @@ class NorlysConfigFlow(ConfigFlow, domain=DOMAIN):
         return NorlysOptionsFlow()
 
     async def _async_validate(
-        self, user_input: Mapping[str, Any]
+        self, user_input: Mapping[str, Any], account_key: str | None = None
     ) -> tuple[str | None, dict[str, str]]:
+        from . import DATA_LIMITERS
+
+        limiter = (
+            self.hass.data.get(DATA_LIMITERS, {}).get(account_key) if account_key else None
+        )
         try:
             user_id = await validate_credentials(
-                self.hass, user_input[CONF_CLIENT_ID], user_input[CONF_CLIENT_SECRET]
+                self.hass,
+                user_input[CONF_CLIENT_ID],
+                user_input[CONF_CLIENT_SECRET],
+                account_limiter=limiter,
             )
         except InvalidCredentials as err:
             return None, {"base": err.error}
@@ -248,9 +271,11 @@ class NorlysConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_CLIENT_SECRET: user_input[CONF_CLIENT_SECRET].strip(),
                 }
                 return await self._async_after_credentials()
+        # Only the client id is suggested again; the secret is never echoed.
+        suggested = {CONF_CLIENT_ID: user_input.get(CONF_CLIENT_ID)} if user_input else None
         return self.async_show_form(
             step_id="user",
-            data_schema=self.add_suggested_values_to_schema(CREDENTIALS_SCHEMA, user_input),
+            data_schema=self.add_suggested_values_to_schema(CREDENTIALS_SCHEMA, suggested),
             errors=errors,
         )
 
@@ -337,7 +362,7 @@ class NorlysConfigFlow(ConfigFlow, domain=DOMAIN):
         entry = self._get_reauth_entry()
         errors: dict[str, str] = {}
         if user_input is not None:
-            account_key, errors = await self._async_validate(user_input)
+            account_key, errors = await self._async_validate(user_input, entry.unique_id)
             if account_key is not None:
                 await self.async_set_unique_id(account_key)
                 self._abort_if_unique_id_mismatch(reason="wrong_account")
@@ -365,7 +390,7 @@ class NorlysConfigFlow(ConfigFlow, domain=DOMAIN):
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}
         if user_input is not None:
-            account_key, errors = await self._async_validate(user_input)
+            account_key, errors = await self._async_validate(user_input, entry.unique_id)
             if account_key is not None:
                 await self.async_set_unique_id(account_key)
                 self._abort_if_unique_id_mismatch(reason="wrong_account")

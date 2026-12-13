@@ -259,6 +259,15 @@
     },
     "entry_not_loaded": {
       "message": "The Norlys Opladning entry is not loaded."
+    },
+    "rate_limited": {
+      "message": "Monta asked for a pause (too many requests). Setup is retried automatically."
+    },
+    "backup_in_progress": {
+      "message": "A backup is running. Setup is retried automatically when it has finished."
+    },
+    "archive_busy": {
+      "message": "The local archive could not be opened right now ({error}). Setup is retried automatically."
     }
   },
   "selector": {
