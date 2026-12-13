@@ -76,14 +76,13 @@ these places must be updated:
 
 Also note:
 
-- HACS installs the latest **release**. Without releases, HACS uses the latest commit on the
-  repository's **default branch**. The default branch is currently the development branch
-  `claude/norlys-public-charging-integration-gke6od`. Merge it into `main`, set `main` as the
-  default branch, and publish a release (e.g. tag `v0.1.0`) before installing for everyday use.
+- HACS installs the latest **release**. Until a release is published, HACS uses the latest
+  commit on the repository's default branch, `main`. Publish a release (e.g. tag `v0.1.0`)
+  before everyday use, so HACS has a version number to show.
 - The HACS validation in `.github/workflows/validate.yml` requires *topics* on the GitHub
-  repository (e.g. `home-assistant`, `hacs`, `home-assistant-integration`, `ev-charging`,
-  `norlys`, `monta`). Add them under *About → Topics* on GitHub; otherwise the HACS check
-  `topics` fails.
+  repository. This repository has them; a fork needs its own (e.g. `home-assistant`, `hacs`,
+  `home-assistant-integration`, `ev-charging`, `norlys`, `monta`), otherwise the HACS check
+  `topics` fails. Add them with the gear icon next to *About* on the repository's main page.
 
 ## Installation via HACS (custom repository)
 
