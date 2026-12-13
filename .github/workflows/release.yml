@@ -1,0 +1,66 @@
+name: Release
+
+# Builds the zip that HACS installs (hacs.json: zip_release), signs its build
+# provenance with a GitHub artifact attestation and attaches it to the release.
+# Check a downloaded zip with:
+#   gh attestation verify norlys_public_charging.zip --repo phiko-misc/ha-norlys
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build the zip for, e.g. v0.2.0
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  zip:
+    name: Build, attest and attach the zip
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # attach the zip to the release
+      id-token: write # sign the attestation
+      attestations: write # store the attestation
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - name: Check that the tag matches the manifest version
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("custom_components/norlys_public_charging/manifest.json"))["version"])')
+          if [ "v${version}" != "${TAG}" ]; then
+            echo "::error::The tag ${TAG} does not match the manifest version ${version}"
+            exit 1
+          fi
+      - name: Build the zip (reproducible)
+        run: |
+          stamp=$(git log -1 --format=%cI)
+          cd custom_components/norlys_public_charging
+          find . -name __pycache__ -prune -o -type f -print | LC_ALL=C sort > "$RUNNER_TEMP/files"
+          xargs -d '\n' touch -d "$stamp" < "$RUNNER_TEMP/files"
+          TZ=UTC zip -X -D -q "$GITHUB_WORKSPACE/norlys_public_charging.zip" -@ < "$RUNNER_TEMP/files"
+          cd "$GITHUB_WORKSPACE"
+          sha256sum norlys_public_charging.zip > norlys_public_charging.zip.sha256
+          cat norlys_public_charging.zip.sha256
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: norlys_public_charging.zip
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release upload "$TAG" norlys_public_charging.zip norlys_public_charging.zip.sha256
+          --clobber --repo "$GITHUB_REPOSITORY"

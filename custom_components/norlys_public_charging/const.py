@@ -59,6 +59,9 @@ CONF_SCAN_INTERVAL_MINUTES: Final = "scan_interval_minutes"
 CONF_REQUESTS_PER_MINUTE: Final = "requests_per_minute"
 CONF_STALE_AFTER_HOURS: Final = "stale_after_hours"
 CONF_FULL_CHECK_DAYS: Final = "full_check_days"
+# Import the monthly energy surcharge published on norlys.dk (default on).
+CONF_SURCHARGE_IMPORT: Final = "surcharge_import"
+DEFAULT_SURCHARGE_IMPORT: Final = True
 
 DEFAULT_SCAN_INTERVAL_MINUTES: Final = 15
 MIN_SCAN_INTERVAL_MINUTES: Final = 15

@@ -98,13 +98,24 @@ def _convert(value: Any) -> Any:
     return value
 
 
+class _FakeContent:
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+
+    async def iter_chunked(self, size: int):
+        for start in range(0, len(self._data), size):
+            yield self._data[start : start + size]
+
+
 class FakeResponse:
     """Minimal aiohttp response stand-in."""
 
     def __init__(self, status: int, body: Any = None, headers: dict[str, str] | None = None,
-                 text: str | None = None) -> None:
+                 text: str | None = None, url: str = "", charset: str | None = None) -> None:
         self.status = status
         self.headers = headers or {}
+        self.url = url
+        self.charset = charset
         if text is not None:
             self._text = text
         elif body is None:
@@ -115,15 +126,20 @@ class FakeResponse:
     async def text(self) -> str:
         return self._text
 
+    @property
+    def content(self) -> _FakeContent:
+        return _FakeContent(self._text.encode(self.charset or "utf-8"))
+
 
 class _RequestContext:
     def __init__(self, server: FakeMonta, method: str, url: str, params: dict | None,
-                 json_body: dict | None, headers: dict | None) -> None:
+                 json_body: dict | None, headers: dict | None, allow_redirects: bool = True) -> None:
         self._server = server
         self._args = (method, url, params or {}, json_body, headers or {})
+        self._allow_redirects = allow_redirects
 
     async def __aenter__(self) -> FakeResponse:
-        return self._server.handle(*self._args)
+        return self._server.handle(*self._args, allow_redirects=self._allow_redirects)
 
     async def __aexit__(self, *exc: object) -> None:
         return None
@@ -158,6 +174,13 @@ class FakeMonta:
     refresh_tokens: dict[str, datetime] = field(default_factory=dict)
     token_counter: int = 0
     revoked: bool = False
+    # The public norlys.dk surcharge page (None: answer 404).
+    norlys_page: str | None = None
+    norlys_status: int = 200
+    norlys_url: str | None = None
+    norlys_exception: BaseException | None = None
+    norlys_redirects_followed: int = 0
+    norlys_requests: int = 0
 
     # -- test helpers ----------------------------------------------------------------
 
@@ -188,13 +211,30 @@ class FakeMonta:
     # -- aiohttp-like API --------------------------------------------------------------
 
     def request(self, method: str, url: str, *, params: dict | None = None, json: dict | None = None,
-                headers: dict | None = None, timeout: Any = None) -> _RequestContext:
-        return _RequestContext(self, method, url, params, json, headers)
+                headers: dict | None = None, timeout: Any = None,
+                allow_redirects: bool = True) -> _RequestContext:
+        return _RequestContext(self, method, url, params, json, headers, allow_redirects)
 
     # -- routing -----------------------------------------------------------------------
 
     def handle(self, method: str, url: str, params: dict[str, Any], json_body: dict | None,
-               headers: dict[str, str]) -> FakeResponse:
+               headers: dict[str, str], *, allow_redirects: bool = True) -> FakeResponse:
+        if urlparse(url).hostname in ("norlys.dk", "www.norlys.dk"):
+            # Not a Monta request: kept out of ``requests``.
+            self.norlys_requests += 1
+            if self.norlys_exception is not None:
+                raise self.norlys_exception
+            if self.norlys_page is None:
+                return FakeResponse(404, text="not found", url=url)
+            if self.norlys_url is not None and not allow_redirects:
+                # ``norlys_url`` is where the page redirects to.
+                return FakeResponse(301, text="", url=url, headers={"Location": self.norlys_url})
+            if self.norlys_url is not None:
+                self.norlys_redirects_followed += 1
+            return FakeResponse(
+                self.norlys_status, text=self.norlys_page, url=self.norlys_url or url,
+                headers={"Content-Type": "text/html; charset=utf-8"}, charset="utf-8",
+            )
         path = urlparse(url).path.removeprefix("/api/v1")
         self.requests.append((method, path, dict(params)))
         if "Authorization" in headers:

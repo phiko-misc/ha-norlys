@@ -3,6 +3,39 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] – not released
+
+### Added
+
+- The energy surcharge is imported from Norlys's public page
+  (norlys.dk/kundeservice/opladning/energitillaeg) once a day; on by default, can be turned off
+  under *Synchronisation*. Empty months and budget estimates get Norlys's rate as *Published*,
+  imported rates follow corrections, and a month Norlys has not published yet stays without a
+  rate. A rate you saved yourself as *Published* is never changed; a difference is shown as a
+  repair notice. The page is only used if it matches the expected layout exactly; otherwise
+  nothing changes and a repair notice explains why. Network problems are retried with growing
+  pauses (at most 24 hours).
+- A step-by-step guide with screenshots in English and Danish (`docs/guide.md`,
+  `docs/guide.da.md`).
+- Diagnostics show the status of the import; the panel and the sensors show whether a rate was
+  imported (`rate_origin`).
+
+- Repository security: CodeQL, dependency review, secret scan, workflow audit, a PR guard
+  that requires the owner's approval for sensitive changes, CODEOWNERS, Dependabot for the
+  pinned actions and a security policy (`SECURITY.md`).
+- OpenSSF Scorecard, network monitoring of every CI job (Harden-Runner, audit mode) and a
+  release workflow that builds the HACS zip reproducibly, signs its provenance (artifact
+  attestation) and attaches it with a SHA-256 checksum.
+
+### Changed
+
+- HACS now installs the attested release zip (`hacs.json`: `zip_release`).
+- CI installs Python packages only from lock files with hashes.
+- All GitHub Actions are pinned to commit SHAs, checkouts no longer keep the token, and the
+  workflows cancel superseded runs.
+- Archive schema 4 records where each energy surcharge came from (entered or imported). The
+  archive is migrated automatically at startup, after a backup copy of the file, as before.
+
 ## [0.1.0] – 2026-12-13
 
 First version.

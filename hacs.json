@@ -1,5 +1,9 @@
 {
   "name": "Norlys Charging",
   "homeassistant": "2026.3.0",
-  "country": ["DK"]
+  "country": [
+    "DK"
+  ],
+  "zip_release": true,
+  "filename": "norlys_public_charging.zip"
 }

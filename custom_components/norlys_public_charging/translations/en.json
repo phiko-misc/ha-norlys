@@ -114,7 +114,7 @@
       },
       "surcharge": {
         "title": "Energy surcharge",
-        "description": "Saved rates:\n{known}\n\nThe rate applies to used package kWh of exactly this month. A month without a rate stays undetermined; the previous month's rate is never used automatically.",
+        "description": "Saved rates:\n{known}\n\nThe rate applies to used package kWh of exactly this month. A month without a rate stays undetermined; the previous month's rate is never used automatically.\n\nWhile the import from norlys.dk is on (Synchronisation), months Norlys has published are filled in automatically. A rate you save here as published is kept, even if Norlys publishes another one.",
         "data": {
           "month": "Month (YYYY-MM)",
           "rate_dkk_per_kwh": "Rate (DKK per kWh)",
@@ -145,7 +145,11 @@
           "scan_interval_minutes": "Polling interval (minutes)",
           "requests_per_minute": "Own request budget per minute",
           "stale_after_hours": "Show data as stale after (hours)",
-          "full_check_days": "Days between full checks"
+          "full_check_days": "Days between full checks",
+          "surcharge_import": "Import the energy surcharge from norlys.dk"
+        },
+        "data_description": {
+          "surcharge_import": "Once a day, reads the monthly rates Norlys publishes on its public energy surcharge page and fills in months without a rate or with a budget estimate. A rate you entered yourself as published is never changed."
         }
       }
     },
@@ -288,6 +292,16 @@
           "description": "The Norlys Charging entry."
         }
       }
+    }
+  },
+  "issues": {
+    "surcharge_mismatch": {
+      "title": "Energy surcharge differs from Norlys ({title})",
+      "description": "The rate you entered differs from the rate Norlys publishes for: {months}.\n\nYour rate is kept and used. If Norlys's rate is right, save it under Settings → Devices & services → Norlys Charging → Configure → Energy surcharge for a month."
+    },
+    "surcharge_import_failed": {
+      "title": "Energy surcharge could not be imported ({title})",
+      "description": "The energy surcharge could not be read from {url} ({reason}). Nothing was changed, and the import is tried again later.\n\nIf Norlys has changed the page, enter the rates under Configure → Energy surcharge for a month, or turn the import off under Configure → Synchronisation."
     }
   }
 }

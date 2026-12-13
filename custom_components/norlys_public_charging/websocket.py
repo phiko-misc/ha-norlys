@@ -115,6 +115,7 @@ def _settings(archive: Archive) -> dict[str, Any]:
                 "rate_dkk_per_kwh": dec(item.rate_dkk_per_kwh),
                 "status": item.status,
                 "source": item.source,
+                "origin": item.origin,
             }
             for item in sorted(archive.list_surcharges().values(), key=lambda s: s.month)[-24:]
         ],

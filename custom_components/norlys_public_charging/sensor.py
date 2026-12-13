@@ -82,6 +82,7 @@ def _surcharge_attrs(data: NorlysData) -> dict[str, Any]:
         "rate_dkk_per_kwh": _text(surcharge.rate_dkk_per_kwh) if surcharge else None,
         "rate_status": surcharge.status if surcharge else None,
         "source": surcharge.source if surcharge else None,
+        "rate_origin": surcharge.origin if surcharge else None,
     }
 
 

@@ -90,6 +90,7 @@ def serialize_month(result: MonthResult) -> dict[str, Any]:
         "surcharge_rate": dec(surcharge.rate_dkk_per_kwh) if surcharge else None,
         "surcharge_status": surcharge.status if surcharge else None,
         "surcharge_source": surcharge.source if surcharge else None,
+        "surcharge_origin": surcharge.origin if surcharge else None,
         "surcharge_dkk": money(result.surcharge_dkk),
         "subscription_dkk": money(result.subscription_dkk),
         "fees_dkk": money(result.fees_dkk),

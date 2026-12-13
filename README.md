@@ -26,7 +26,6 @@ integrations.
 - [Calculation model and caveats](#calculation-model-and-caveats)
 - [Updating](#updating)
 - [Archive: location, backup, restore and removal](#archive-location-backup-restore-and-removal)
-- [Migrating from an old YAML setup](#migrating-from-an-old-yaml-setup)
 - [Diagnostics and troubleshooting](#diagnostics-and-troubleshooting)
 - [Privacy and security](#privacy-and-security)
 - [Development and tests](#development-and-tests)
@@ -37,6 +36,8 @@ integrations.
   in a local, indexed SQLite archive. The archive is the source of all history.
 - Calculates for each calendar month: charged energy, used and remaining package kWh, overage,
   calculated overage price, energy surcharge, extra cost and a total estimate.
+- Imports the monthly energy surcharge that Norlys publishes on norlys.dk once a day (can be
+  turned off; see [Energy surcharge from norlys.dk](#energy-surcharge-from-norlysdk)).
 - Shows the history in a sidebar panel with a month picker and paging. The panel ships with
   the integration; no extra card needs to be installed.
 - Exports CSV through Home Assistant's authenticated API. No files are written.
@@ -103,14 +104,18 @@ your Home Assistant, and restart. Updates then also have to be copied manually.
 
 ## Setup in the UI
 
+A step-by-step guide with screenshots is in [docs/guide.md](docs/guide.md) (Danish:
+[docs/guide.da.md](docs/guide.da.md)).
+
 The Client ID and Client secret are entered **only locally in Home Assistant**. Never put them
 in the repository, in YAML, in issues or in a chat.
 
 ### 1. Connect the Monta Public API
 
 If you do not have an API application yet, create one for the Public API in Monta (see Monta's
-documentation at [docs.public-api.monta.com](https://docs.public-api.monta.com)) and give it
-the scope `charge-transactions`.
+documentation at [docs.public-api.monta.com](https://docs.public-api.monta.com); applications
+are created in Monta Hub under *Profile → Applications*) and give it the scope
+`charge-transactions`. The Client secret is only shown once, when the application is created.
 
 Enter the **Client ID** and **Client secret**. The integration verifies the credentials with
 three calls: login (`POST /auth/token`), account ID (from the login response or
@@ -171,7 +176,9 @@ follows the new interval.
    *Published* or *Budget estimate* and an optional source. The rate is **never** used
    automatically in a new month. Without a rate, the energy surcharge, extra cost and total
    are *unknown*, not 0. Exception: in a month without used package kWh, the energy surcharge
-   is 0 regardless of the rate.
+   is 0 regardless of the rate. While the import from norlys.dk is on, months that Norlys has
+   published are filled in automatically; a rate you save here as *Published* is kept (see
+   [Energy surcharge from norlys.dk](#energy-surcharge-from-norlysdk)).
 3. **Fees and invoice for a month:** Fees are only included when they are stated separately.
    The invoiced amount is for comparison only and only counts as confirmed once you have ticked
    *Confirmed against the actual invoice*.
@@ -183,6 +190,35 @@ follows the new interval.
 | Own request budget per minute | 3 | 1–6 (Monta documents 10/min) |
 | Show data as stale after (hours) | 3 hours | 1–72 hours |
 | Days between full checks | every 30 days | 7–365 days |
+| Import the energy surcharge from norlys.dk | on | on/off |
+
+### Energy surcharge from norlys.dk
+
+Norlys publishes the energy surcharge of each past month on its public page
+[norlys.dk/kundeservice/opladning/energitillaeg](https://norlys.dk/kundeservice/opladning/energitillaeg/)
+(in DKK per kWh including VAT). Norlys has no API for it, so the integration reads that page:
+
+- **When:** once a day, at startup if the last successful import is more than a day old, and
+  right away when the import is turned on. One request per day; nothing about you or your Monta
+  account is sent.
+- **What is filled in:** each month gets exactly the rate Norlys lists for that month, with
+  status *Published* and the page as source. Months without a rate and months with a
+  *Budget estimate* get Norlys's rate, and rates imported earlier follow a correction on the
+  page. A month Norlys has not published yet (normally the current month) stays without a
+  rate; the previous month's rate is never carried over. Months that disappear from the page
+  keep their rate.
+- **Your own rates win:** a rate you saved yourself as *Published* is never changed. If it
+  differs from Norlys's, a repair notice under **Settings → Repairs** lists the months; it
+  disappears when the rates agree. If you remove an imported rate, the next import fills it in
+  again; turn the import off to manage the rates yourself.
+- **Safe reading:** the page is only used if it looks exactly as expected (the heading, the
+  unit *kr./kWh inkl. moms*, a table of months and rates in order, Danish decimal commas,
+  rates between 0 and 20 DKK/kWh, no future months, and the page's *latest surcharge* box
+  agreeing with the table). Otherwise nothing is changed, a warning is logged and a repair
+  notice explains why. Network problems are retried after 1, 2, 4 … at most 24 hours; they
+  become a repair notice after four failed attempts in a row.
+- Every change made by the import is logged in the archive like a change you make yourself.
+  The panel shows *imported from norlys.dk* next to such a rate.
 
 ## Entities
 
@@ -263,7 +299,9 @@ database, only through Home Assistant's documented statistics API.
 
 Only documented endpoints are used: `POST /auth/token`, `POST /auth/refresh`, `GET /auth/me`,
 `GET /charges` and `GET /charges/{id}`. No Partner API, app endpoints, webhooks or change
-markers are used.
+markers are used. Apart from Monta, the integration only requests Norlys's public energy
+surcharge page, once a day (see
+[Energy surcharge from norlys.dk](#energy-surcharge-from-norlysdk)).
 
 - **Ongoing:** On each update (by default every 15 minutes, see *Polling interval (minutes)*),
   a window covering the previous and the current month by `createdAt` is fetched, page by page
@@ -431,31 +469,13 @@ visibly instead of changing the file.
   3. Delete the statistics under **Developer tools → Statistics**.
   4. Uninstall it in HACS, and restart.
 
-## Migrating from an old YAML setup
-
-If you previously fetched Monta data with YAML (e.g. `rest`, `command_line`, scripts, pyscript
-or AppDaemon), avoid having two setups poll at the same time. They share the request limit,
-and Monta's refresh tokens can only be used once, so two clients using the same application
-can log each other out.
-
-1. Take a backup.
-2. Remove or comment out the old YAML sensors, commands and automations that call Monta, and
-   restart.
-3. Check in the log that calls from the old setup no longer appear.
-4. Install and set up the integration as described above. Enter the Client ID and secret in
-   the UI. The integration reads no YAML, and a `norlys_public_charging:` block in
-   `configuration.yaml` causes an error in the log.
-5. Remove the old secrets from `secrets.yaml` once they are no longer used.
-6. The old sensors' history stays in the Recorder under their old entity IDs. The new
-   integration fetches its own history from the API. Do not give the new entities the old IDs
-   if their meaning or unit differs.
-
 ## Diagnostics and troubleshooting
 
 Use **Download diagnostics** on the integration. The file contains **no** Client ID, secret,
 tokens, account ID, account key, charging session IDs or charging locations. It contains
 versions, settings, token status (yes/no), request budget, synchronisation status, import
-progress, the number of records in the archive and monthly totals.
+progress, the status of the energy surcharge import, the number of records in the archive and
+monthly totals.
 
 Debug logging:
 
@@ -472,6 +492,8 @@ logger:
 | Re-authentication required | The Client secret has been renewed, or the application has been deleted at Monta. |
 | *History import* stays at *Running* for a long time | This is normal with a long history; the import uses at most the configured number of requests per minute (default 3). |
 | The integration keeps retrying setup | A backup is in progress, the archive file is locked, the disk is full, or Monta has asked for a pause (429). Home Assistant retries by itself. |
+| Repair notice *Energy surcharge could not be imported* | norlys.dk could not be reached for several attempts, or the page no longer looks as expected (the reason is in the notice). Nothing was changed; enter the rates yourself or turn the import off under *Synchronisation*. |
+| Repair notice *Energy surcharge differs from Norlys* | A rate you entered as *Published* differs from Norlys's. Your rate is used; save Norlys's rate if it is the right one. |
 
 ## Privacy and security
 
@@ -487,13 +509,24 @@ logger:
   tab and line break, so the file is safe regardless of which separator the spreadsheet uses.
 - The account key in device, entity and statistics IDs is a pseudonym, not a secret (see
   *Setup in the UI*). Tokens are never shown in logs.
+- The daily request to norlys.dk is an ordinary request for a public page; it contains no
+  account data, credentials or charging data.
 
 ## Development and tests
 
 ```bash
 python3.14 -m venv .venv && . .venv/bin/activate
-pip install -r requirements_test.txt
+pip install --require-hashes -r requirements_test.lock
 pytest
+```
+
+The dependencies are installed from lock files with hashes (`requirements_test.lock`,
+`requirements_tools.lock`). After changing `requirements_test.txt` or `requirements_tools.txt`,
+regenerate them with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv pip compile requirements_test.txt --universal --python-version 3.14.2 --generate-hashes -o requirements_test.lock
+uv pip compile requirements_tools.txt --universal --python-version 3.14.2 --generate-hashes -o requirements_tools.lock
 ```
 
 The tests run without network access against a fake Monta server that implements the
@@ -515,6 +548,10 @@ documented endpoints. Among other things, they cover:
   development versions) and a new backup in the middle of an expiring pause
 - the administrator requirement for the service and the button, CSV formula neutralisation and
   month limits
+- reading the norlys.dk energy surcharge page (a test copy built like the real page) and
+  rejecting unclear pages, the import rules (empty months, budget estimates, corrections, your
+  own rates kept and differences reported), retries and repair notices, at most one request a
+  day across restarts, and turning the import off
 
 GitHub Actions runs HACS validation, hassfest and pytest
 (`.github/workflows/validate.yml`, `.github/workflows/tests.yml`).

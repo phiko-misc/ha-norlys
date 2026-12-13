@@ -42,11 +42,17 @@ def test_user_facing_files_contain_no_danish() -> None:
     assert offending == []
 
 
+# Reads Norlys's Danish web page, so it has to match Danish text; nothing in
+# it is shown to the user.
+DANISH_PAGE_PARSER = "norlys_page.py"
+
+
 def test_python_strings_contain_no_danish() -> None:
     """Device info, log messages, errors and CSV text live in Python strings."""
     offending = [
         f"{path.name}:{node.lineno}"
         for path in sorted(BASE.rglob("*.py"))
+        if path.name != DANISH_PAGE_PARSER
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
         if isinstance(node, ast.Constant)
         and isinstance(node.value, str)
