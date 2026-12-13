@@ -108,11 +108,18 @@ async def test_full_check_button_and_service(
     counts = await hass.async_add_executor_job(runtime.archive.counts)
     assert counts["total"] == 29  # nothing duplicated or lost
 
+    before = mock_session.count("/charges")
     await hass.services.async_call(
         DOMAIN, "request_full_check", {"config_entry_id": config_entry.entry_id}, blocking=True
     )
-    meta = await hass.async_add_executor_job(runtime.archive.get_all_meta)
-    assert meta.get(META_FULL_REQUESTED)
+
+    # The request wakes the sync, which may already have started the full check
+    # (and cleared the flag) by the time the archive is read.
+    async def requested_or_started() -> bool:
+        meta = await hass.async_add_executor_job(runtime.archive.get_all_meta)
+        return bool(meta.get(META_FULL_REQUESTED)) or mock_session.count("/charges") > before
+
+    await wait_until(hass, requested_or_started, freezer)
 
     with pytest.raises(ServiceValidationError):
         await hass.services.async_call(
