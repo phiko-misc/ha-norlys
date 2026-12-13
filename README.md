@@ -258,8 +258,9 @@ Kun dokumenterede endpoints bruges: `POST /auth/token`, `POST /auth/refresh`, `G
 `GET /charges` og `GET /charges/{id}`. Der bruges ingen Partner API, app-endpoints, webhooks
 eller ændringsmarkører.
 
-- **Løbende:** Hvert 15. minut hentes et vindue med forrige og indeværende måned efter
-  `createdAt`, side for side (højst 100 pr. side). Vinduet overlapper bevidst.
+- **Løbende:** Ved hver opdatering (standard hvert 15. minut, se *Opdateringsinterval*) hentes
+  et vindue med forrige og indeværende måned efter `createdAt`, side for side (højst 100 pr.
+  side). Vinduet overlapper bevidst.
 - **Ved start af Home Assistant** venter integrationen højst 20 sekunder på Monta og viser
   ellers arkivets data. Synkroniseringen fortsætter så i baggrunden med det samme, fx når et
   nyt login har brugt minuttets forespørgselsbudget. Home Assistants opstart venter ikke på
@@ -305,8 +306,8 @@ eller ændringsmarkører.
   Afsluttede job slettes efter 30 dage, undtagen job fra en fuld kontrol, der stadig kører.
 - **Forsvinder en ladning fra API'et,** slettes den ikke. Den markeres som "ikke længere i API",
   og måneden vises som begrænset.
-- **Forespørgselsbudget:** Integrationen sender højst 3 forespørgsler pr. minut (Montas
-  dokumenterede grænse er 10). Ved 429 respekteres `Retry-After`, uden aktiv ventesløjfe.
+- **Forespørgselsbudget:** Integrationen sender højst det indstillede antal forespørgsler pr.
+  minut (standard 3, højst 6; Montas dokumenterede grænse er 10). Ved 429 respekteres `Retry-After`, uden aktiv ventesløjfe.
   Budgettet og en pause gælder pr. Monta-konto og bevares ved genindlæsning; under en pause
   viser opdateringen arkivets data uden at sende noget, og genautentificering venter også
   (formularen viser *For mange forespørgsler* uden at sende noget). Skal integrationen logge
@@ -447,7 +448,7 @@ logger:
 | *Forældede data* er tændt | Netværksfejl eller 429 i mere end 3 timer. Se attributterne `last_error` og `rate_limited_until`. |
 | Beregningsstatus *Ubestemt* | Energitillæg for måneden mangler, dækning er ikke bekræftet, eller en ladning mangler energi. Se `issues`. |
 | Genautentificering kræves | Client secret er fornyet eller applikationen slettet hos Monta. |
-| *Historikimport* står længe på *I gang* | Det er normalt ved lang historik; importen kører højst 3 forespørgsler pr. minut. |
+| *Historikimport* står længe på *I gang* | Det er normalt ved lang historik; importen kører højst det indstillede antal forespørgsler pr. minut (standard 3). |
 | Integrationen står på *Prøver igen* | En backup er i gang, arkivfilen er låst, disken er fuld, eller Monta har bedt om en pause (429). Home Assistant prøver selv igen. |
 
 ## Privatliv og sikkerhed

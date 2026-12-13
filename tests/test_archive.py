@@ -316,9 +316,9 @@ def test_development_schema_2_archives_are_completed(
         for status, next_page in (("running", 1), ("done", 2)):
             arc._conn.execute(
                 "INSERT INTO jobs (kind, window_key, status, next_page, expected_total, "
-                "expected_pages, per_page, created_at, updated_at, unreadable_items) "
+                f"expected_pages, per_page, created_at, updated_at, unreadable_items{columns}) "
                 f"VALUES ('import', '2026-09', '{status}', {next_page}, 150, 2, 100, "
-                "'2026-11-02T00:00:00+00:00', '2026-11-02T00:00:00+00:00', 1)"
+                f"'2026-11-02T00:00:00+00:00', '2026-11-02T00:00:00+00:00', 1{values})"
             )
         arc._conn.execute(
             "INSERT INTO job_items (job_id, charge_id, page, raw_json, fetched_at) "
@@ -337,6 +337,7 @@ def test_development_schema_2_archives_are_completed(
     running, done = upgraded.get_job(1), upgraded.get_job(2)
     assert running is not None and done is not None
     assert (running.next_page, running.unreadable_items, running.expected_total) == (0, 0, None)
+    assert (running.unreadable_until, running.unreadable_from) == (None, None)
     assert (done.next_page, done.unreadable_items) == (2, 1)
     assert upgraded._conn is not None
     assert upgraded._conn.execute("SELECT COUNT(*) FROM job_items").fetchone()[0] == 0

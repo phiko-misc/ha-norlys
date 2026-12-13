@@ -331,7 +331,8 @@ def _add_unreadable_times(conn: sqlite3.Connection) -> None:
         )
         conn.execute(
             "UPDATE jobs SET next_page = 0, expected_total = NULL, expected_pages = NULL, "
-            f"per_page = NULL, started_at = NULL, unreadable_items = 0 WHERE {affected}"
+            "per_page = NULL, started_at = NULL, unreadable_items = 0, "
+            f"unreadable_until = NULL, unreadable_from = NULL WHERE {affected}"
         )
 
 
