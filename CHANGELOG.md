@@ -15,6 +15,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repair notice. The page is only used if it matches the expected layout exactly; otherwise
   nothing changes and a repair notice explains why. Network problems are retried with growing
   pauses (at most 24 hours).
+- A step-by-step guide with screenshots in English and Danish (`docs/guide.md`,
+  `docs/guide.da.md`).
 - Diagnostics show the status of the import; the panel and the sensors show whether a rate was
   imported (`rate_origin`).
 

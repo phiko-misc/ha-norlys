@@ -105,14 +105,18 @@ your Home Assistant, and restart. Updates then also have to be copied manually.
 
 ## Setup in the UI
 
+A step-by-step guide with screenshots is in [docs/guide.md](docs/guide.md) (Danish:
+[docs/guide.da.md](docs/guide.da.md)).
+
 The Client ID and Client secret are entered **only locally in Home Assistant**. Never put them
 in the repository, in YAML, in issues or in a chat.
 
 ### 1. Connect the Monta Public API
 
 If you do not have an API application yet, create one for the Public API in Monta (see Monta's
-documentation at [docs.public-api.monta.com](https://docs.public-api.monta.com)) and give it
-the scope `charge-transactions`.
+documentation at [docs.public-api.monta.com](https://docs.public-api.monta.com); applications
+are created in Monta Hub under *Profile → Applications*) and give it the scope
+`charge-transactions`. The Client secret is only shown once, when the application is created.
 
 Enter the **Client ID** and **Client secret**. The integration verifies the credentials with
 three calls: login (`POST /auth/token`), account ID (from the login response or
