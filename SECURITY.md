@@ -23,3 +23,26 @@ Only the latest release is supported.
   check.
 - All actions are pinned to a full commit SHA and updated by Dependabot; workflows run with
   read-only tokens unless a job needs more.
+- Every job records its outgoing network connections (StepSecurity Harden-Runner, audit
+  mode), and OpenSSF Scorecard rates the repository's practices weekly.
+- CI installs its Python packages only from lock files with hashes.
+
+## Verifying a release
+
+HACS installs `norlys_public_charging.zip` from the release. The zip is built by the *Release*
+workflow from the tagged commit, and GitHub signs where it was built. To check a downloaded
+zip:
+
+```bash
+gh attestation verify norlys_public_charging.zip --repo phiko-misc/ha-norlys
+```
+
+The release also has `norlys_public_charging.zip.sha256` with the zip's checksum.
+
+## For the maintainer
+
+- Sign commits and release tags (SSH or GPG key added to GitHub as a *signing key*), and turn
+  on *Require signed commits* in the ruleset for `main`.
+- Protect `main` (no force pushes or deletion, pull requests with the required checks) and
+  `v*` tags (no updates or deletion) with rulesets.
+- Use two-factor authentication with a passkey or an authenticator app.

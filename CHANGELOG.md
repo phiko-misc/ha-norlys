@@ -23,9 +23,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Repository security: CodeQL, dependency review, secret scan, workflow audit, a PR guard
   that requires the owner's approval for sensitive changes, CODEOWNERS, Dependabot for the
   pinned actions and a security policy (`SECURITY.md`).
+- OpenSSF Scorecard, network monitoring of every CI job (Harden-Runner, audit mode) and a
+  release workflow that builds the HACS zip reproducibly, signs its provenance (artifact
+  attestation) and attaches it with a SHA-256 checksum.
 
 ### Changed
 
+- HACS now installs the attested release zip (`hacs.json`: `zip_release`).
+- CI installs Python packages only from lock files with hashes.
 - All GitHub Actions are pinned to commit SHAs, checkouts no longer keep the token, and the
   workflows cancel superseded runs.
 - Archive schema 4 records where each energy surcharge came from (entered or imported). The

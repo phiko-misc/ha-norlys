@@ -1,0 +1,3 @@
+# Tools used by the CI jobs (lint and workflow audit).
+ruff==0.17.7
+zizmor==1.33.1

@@ -29,6 +29,9 @@ jobs:
     permissions:
       pull-requests: read # list the changed files and the reviews
     steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
       - name: Inspect the changed files
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,6 +85,9 @@ jobs:
               "hacs.json",
               "pyproject.toml",
               "requirements_test.txt",
+              "requirements_test.lock",
+              "requirements_tools.txt",
+              "requirements_tools.lock",
               "LICENSE",
               "custom_components/norlys_public_charging/manifest.json",
           }
