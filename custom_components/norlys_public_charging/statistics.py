@@ -93,7 +93,7 @@ async def async_export_statistics(
     energy_meta: StatisticMetaData = {
         "mean_type": StatisticMeanType.NONE,
         "has_sum": True,
-        "name": "Norlys Opladning – energi (offentlig opladning)",
+        "name": "Norlys Charging – energy (public charging)",
         "source": DOMAIN,
         "statistic_id": energy_id,
         "unit_class": "energy",
@@ -102,7 +102,7 @@ async def async_export_statistics(
     price_meta: StatisticMetaData = {
         "mean_type": StatisticMeanType.NONE,
         "has_sum": True,
-        "name": "Norlys Opladning – registreret pris",
+        "name": "Norlys Charging – recorded price",
         "source": DOMAIN,
         "statistic_id": price_id,
         "unit_class": None,

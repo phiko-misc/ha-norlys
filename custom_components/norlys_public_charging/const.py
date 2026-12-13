@@ -1,4 +1,4 @@
-"""Constants for the Norlys Opladning integration (unofficial)."""
+"""Constants for the Norlys Charging integration (unofficial)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from datetime import timedelta
 from typing import Final
 
 DOMAIN: Final = "norlys_public_charging"
-NAME: Final = "Norlys Opladning"
+NAME: Final = "Norlys Charging"
 MANUFACTURER: Final = "Uofficiel integration (Monta Public API)"
 
 # --- Monta Public API -------------------------------------------------------
@@ -104,7 +104,7 @@ MAX_WINDOW_ATTEMPTS: Final = 5
 BACKGROUND_IDLE_SLEEP: Final = timedelta(minutes=5)
 
 # --- Frontend ---------------------------------------------------------------
-PANEL_URL_PATH: Final = "norlys-opladning"
+PANEL_URL_PATH: Final = "norlys-charging"
 PANEL_COMPONENT_NAME: Final = "norlys-public-charging-panel"
 PANEL_ICON: Final = "mdi:ev-station"
 STATIC_URL_PREFIX: Final = "/norlys_public_charging_static"

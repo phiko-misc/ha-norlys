@@ -205,7 +205,7 @@ async def test_csv_export_via_signed_url(
     assert response.status == 200
     assert response.headers["Cache-Control"] == "no-store"
     assert response.headers["X-Content-Type-Options"] == "nosniff"
-    assert "norlys_opladning_2026-11.csv" in response.headers["Content-Disposition"]
+    assert "norlys_charging_2026-11.csv" in response.headers["Content-Disposition"]
     rows = list(csv.reader(io.StringIO(await response.text())))
     assert rows[0][0] == "charge_id" and len(rows) == 30
     header = rows[0]

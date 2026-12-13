@@ -355,7 +355,7 @@ def export_csv(
                 )
             )
     suffix = month or "all"
-    filename = f"norlys_opladning_{suffix}.csv"
+    filename = f"norlys_charging_{suffix}.csv"
     text = buffer.getvalue()
     # A byte order mark makes Excel detect UTF-8 (Danish letters in notes).
     data = ("﻿" + text).encode("utf-8") if danish else text.encode("utf-8")

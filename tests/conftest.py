@@ -1,4 +1,4 @@
-"""Fixtures for the Norlys Opladning tests."""
+"""Fixtures for the Norlys Charging tests."""
 
 from __future__ import annotations
 
@@ -113,7 +113,7 @@ def config_entry() -> MockConfigEntry:
     """A config entry for the fake account."""
     return MockConfigEntry(
         domain=DOMAIN,
-        title="Norlys Opladning",
+        title="Norlys Charging",
         unique_id=account_key_for(USER_ID),
         data=entry_data(),
         options={},

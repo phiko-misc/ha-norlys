@@ -1,4 +1,4 @@
-"""Coordinator and runtime data for Norlys Opladning.
+"""Coordinator and runtime data for Norlys Charging.
 
 One coordinator per config entry. It
 
@@ -166,7 +166,7 @@ class NorlysCoordinator(DataUpdateCoordinator[NorlysData]):
         """Keep the last data while unloading (no error is logged for it)."""
         if self.data is not None:
             return self.data
-        raise UpdateFailed("Norlys Opladning is unloading")
+        raise UpdateFailed("Norlys Charging is unloading")
 
     async def _async_update_data(self) -> NorlysData:
         """Run the rolling sync and rebuild the snapshot from the archive."""

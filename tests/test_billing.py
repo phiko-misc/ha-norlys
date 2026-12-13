@@ -78,7 +78,7 @@ def _session(charge_id: int, stopped: datetime | None, kwh: str | None, price: s
 
 
 def test_november_fixture_summary() -> None:
-    """29 rows, 23 positive, 6 zero, 482.72 kWh and 1692.30 kr. recorded."""
+    """29 rows, 23 positive, 6 zero, 482.72 kWh and 1692.30 DKK recorded."""
     result = calculate_month(
         "2026-11", november_sessions(), terms=[plan()], surcharges=surcharge("2026-11", "1.35")
     )
@@ -90,7 +90,7 @@ def test_november_fixture_summary() -> None:
 
 
 def test_november_oplad_ude_15() -> None:
-    """Overage 232.72 kWh, 814.37 kr., surcharge 337.50, extra 1151.87, total 1650.87."""
+    """Overage 232.72 kWh, 814.37 DKK, surcharge 337.50, extra 1151.87, total 1650.87."""
     result = calculate_month(
         "2026-11", november_sessions(), terms=[plan()], surcharges=surcharge("2026-11", "1.35")
     )
@@ -390,7 +390,7 @@ def test_negative_price_is_never_used_as_an_amount() -> None:
     result = calculate_month("2026-05", sessions, terms=[plan()], surcharges=surcharge("2026-05", "1"))
     assert ISSUE_NEGATIVE_VALUE in result.issues
     assert result.recorded_price_dkk is None
-    # Session 2 is entirely overage with an invalid price: not a credit of 35 kr.
+    # Session 2 is entirely overage with an invalid price: not a credit of 35 DKK.
     assert result.allocations[2].overage_cost is None
     assert result.overage_cost_dkk is None
     assert result.total_estimate_dkk is None

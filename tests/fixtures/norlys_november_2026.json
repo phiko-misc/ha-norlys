@@ -1,5 +1,5 @@
 {
-  "_note": "Testdata. Afledt af en redigeret Monta /charges-udtræk for november 2026; id'er er syntetiske og tilføjes af testene. Må ikke importeres som faktiske kontoposter.",
+  "_note": "Test data. Derived from an edited Monta /charges extract for November 2026; ids are synthetic and added by the tests. Must not be imported as actual account records.",
   "period": "2026-11",
   "source_meta": {
     "itemCount": 29,
@@ -208,6 +208,6 @@
   "wallet_settlement_example": {
     "description": "Operatørtransaktion – Afregning på Wallet-saldo",
     "amount_dkk": "1692.31",
-    "classification": "Wallet-udligning; kundens endelige fakturabeløb er ikke dokumenteret af posten"
+    "classification": "Wallet settlement; the entry does not document the customer's final invoiced amount"
   }
 }

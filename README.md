@@ -1,441 +1,463 @@
-# Norlys Opladning – uofficiel Home Assistant-integration
+# Norlys Charging – unofficial Home Assistant integration
 
-> **Uofficiel.** Integrationen er ikke udviklet, godkendt eller supporteret af Norlys eller
-> Monta. Den læser dine egne ladninger fra det **dokumenterede Monta Public API** og laver et
-> **budgetskøn**. Fakturaen fra Norlys er altid afgørende.
+> **Unofficial.** This integration is not developed, endorsed or supported by Norlys or
+> Monta. It reads your own charging sessions from the **documented Monta Public API** and
+> produces a **budget estimate**. The invoice from Norlys is always decisive.
 
-Integrationen (domæne `norlys_public_charging`) er lavet til Norlys' abonnementer på offentlig
-opladning (fx *Oplad Ude 15*). Den virker uden ladeboks derhjemme og uden andre integrationer.
+The integration (domain `norlys_public_charging`) is made for Norlys's public charging
+subscriptions (e.g. *Oplad Ude 15*). It works without a home charger and without other
+integrations.
 
-![Historikpanelet – oversigt (testdata)](docs/images/panel-oversigt.png)
+![History panel – overview (test data)](docs/images/panel-overview.png)
 
-## Indhold
+## Contents
 
-- [Hvad integrationen gør](#hvad-integrationen-gør)
-- [Status: custom repository vs. HACS-katalog](#status-custom-repository-vs-hacs-katalog)
-- [Krav](#krav)
-- [Steder der skal tilpasses](#steder-der-skal-tilpasses)
+- [What the integration does](#what-the-integration-does)
+- [Status: custom repository vs. HACS catalog](#status-custom-repository-vs-hacs-catalog)
+- [Requirements](#requirements)
+- [Places to adapt](#places-to-adapt)
 - [Installation via HACS (custom repository)](#installation-via-hacs-custom-repository)
-- [Opsætning i brugerfladen](#opsætning-i-brugerfladen)
-- [Indstillinger](#indstillinger)
-- [Enheder](#enheder)
-- [Historikpanel og CSV-eksport](#historikpanel-og-csv-eksport)
-- [Langtidsstatistik](#langtidsstatistik)
-- [Synkronisering og API-forbrug](#synkronisering-og-api-forbrug)
-- [Beregningsmodel og forbehold](#beregningsmodel-og-forbehold)
-- [Opdatering](#opdatering)
-- [Arkiv: placering, backup, gendannelse og fjernelse](#arkiv-placering-backup-gendannelse-og-fjernelse)
-- [Migrering fra en gammel YAML-opsætning](#migrering-fra-en-gammel-yaml-opsætning)
-- [Diagnostik og fejlsøgning](#diagnostik-og-fejlsøgning)
-- [Privatliv og sikkerhed](#privatliv-og-sikkerhed)
-- [Udvikling og tests](#udvikling-og-tests)
+- [Setup in the UI](#setup-in-the-ui)
+- [Settings](#settings)
+- [Entities](#entities)
+- [History panel and CSV export](#history-panel-and-csv-export)
+- [Long-term statistics](#long-term-statistics)
+- [Synchronisation and API usage](#synchronisation-and-api-usage)
+- [Calculation model and caveats](#calculation-model-and-caveats)
+- [Updating](#updating)
+- [Archive: location, backup, restore and removal](#archive-location-backup-restore-and-removal)
+- [Migrating from an old YAML setup](#migrating-from-an-old-yaml-setup)
+- [Diagnostics and troubleshooting](#diagnostics-and-troubleshooting)
+- [Privacy and security](#privacy-and-security)
+- [Development and tests](#development-and-tests)
 
-## Hvad integrationen gør
+## What the integration does
 
-- Henter dine ladninger med `GET /charges` fra Monta Public API og gemmer dem i et lokalt,
-  indekseret SQLite-arkiv. Arkivet er kilden til al historik.
-- Beregner for hver kalendermåned: opladet energi, brugte og resterende pakke-kWh, overforbrug,
-  beregnet pris for overforbrug, energitillæg, merudgift og et samlet skøn.
-- Viser historikken i et panel i sidebaren med månedsvælger og sidedeling. Panelet følger med
-  integrationen; der skal ikke installeres et ekstra kort.
-- Eksporterer CSV gennem Home Assistants godkendte API. Der skrives ingen filer.
-- Lægger timeværdier for energi og registreret pris i Home Assistants langtidsstatistik.
-- Opretter ingen sensor pr. ladning. Sessionerne findes kun i arkivet og panelet.
+- Fetches your charging sessions with `GET /charges` from the Monta Public API and stores them
+  in a local, indexed SQLite archive. The archive is the source of all history.
+- Calculates for each calendar month: charged energy, used and remaining package kWh, overage,
+  calculated overage price, energy surcharge, extra cost and a total estimate.
+- Shows the history in a sidebar panel with a month picker and paging. The panel ships with
+  the integration; no extra card needs to be installed.
+- Exports CSV through Home Assistant's authenticated API. No files are written.
+- Adds hourly values for energy and recorded price to Home Assistant's long-term statistics.
+- Creates no sensor per charging session. The sessions exist only in the archive and the panel.
 
-## Status: custom repository vs. HACS-katalog
+## Status: custom repository vs. HACS catalog
 
 | | Status |
 |---|---|
-| **A. Klar som HACS custom repository** | **Ja.** Repositoryet har den struktur HACS kræver (`custom_components/norlys_public_charging/`, `manifest.json` med `version`, `hacs.json`, egne brand-ikoner i `brand/`). Det kan tilføjes som *Custom repository* af typen *Integration*. |
-| **B. Optaget i HACS' standardkatalog** | **Nej.** Det kræver en separat ansøgning (pull request til `hacs/default`) og HACS-teamets godkendelse. Det er ikke gjort, og intet i dette repository påstår det. |
+| **A. Ready as a HACS custom repository** | **Yes.** The repository has the structure HACS requires (`custom_components/norlys_public_charging/`, `manifest.json` with `version`, `hacs.json`, its own brand icons in `brand/`). It can be added as a *Custom repository* of type *Integration*. |
+| **B. Included in the HACS default catalog** | **No.** That requires a separate application (a pull request to `hacs/default`) and approval by the HACS team. This has not been done, and nothing in this repository claims that it has. |
 
-Optagelse i kataloget kræver blandt andet en GitHub-release, en beskrivelse og *topics* på
-repositoryet og grøn HACS- og hassfest-validering. Se [hacs.xyz](https://hacs.xyz/docs/publish/).
+Inclusion in the catalog requires, among other things, a GitHub release, a description and
+*topics* on the repository, and passing HACS and hassfest validation. See
+[hacs.xyz](https://hacs.xyz/docs/publish/).
 
-## Krav
+## Requirements
 
-- Home Assistant **2026.3.0** eller nyere. Testene kører mod Home Assistant 2026.10.4.
-- HACS 2.x til installation og opdatering.
-- En Monta-konto med dine ladninger og en **Monta Public API-applikation** med scopet
-  `charge-transactions`. Du skal bruge applikationens *Client ID* og *Client secret*.
-- Et abonnement på offentlig opladning hos Norlys. Vilkårene indtastes i opsætningen.
+- Home Assistant **2026.3.0** or newer. The tests run against Home Assistant 2026.10.4.
+- HACS 2.x for installation and updates.
+- A Monta account with your charging sessions and a **Monta Public API application** with the
+  scope `charge-transactions`. You need the application's *Client ID* and *Client secret*.
+- A public charging subscription with Norlys. The terms are entered during setup.
 
-## Steder der skal tilpasses
+## Places to adapt
 
-Repositoryet ligger på `https://github.com/phiko-misc/ha-norlys`. Hvis du forker eller omdøber
-det, skal disse steder rettes:
+The repository is at `https://github.com/phiko-misc/ha-norlys`. If you fork or rename it,
+these places must be updated:
 
-| Fil | Felt | Nuværende værdi |
+| File | Field | Current value |
 |---|---|---|
 | `custom_components/norlys_public_charging/manifest.json` | `documentation` | `https://github.com/phiko-misc/ha-norlys` |
 | `custom_components/norlys_public_charging/manifest.json` | `issue_tracker` | `https://github.com/phiko-misc/ha-norlys/issues` |
 | `custom_components/norlys_public_charging/manifest.json` | `codeowners` | `["@phiko-misc"]` |
-| `README.md` | installationstrinnet nedenfor | `https://github.com/phiko-misc/ha-norlys` |
+| `README.md` | the installation step below | `https://github.com/phiko-misc/ha-norlys` |
 
-Bemærk desuden:
+Also note:
 
-- HACS installerer seneste **release**. Uden releases bruger HACS seneste commit på
-  repositoryets **standardbranch**. Lige nu er standardbranchen udviklingsbranchen
-  `claude/norlys-public-charging-integration-gke6od`. Flet den til `main`, sæt `main` som
-  standard, og udgiv en release (fx tag `v0.1.0`), før du installerer til daglig brug.
-- HACS-valideringen i `.github/workflows/validate.yml` kræver *topics* på GitHub-repositoryet
-  (fx `home-assistant`, `hacs`, `home-assistant-integration`, `ev-charging`, `norlys`, `monta`).
-  Tilføj dem under *About → Topics* på GitHub; ellers fejler HACS-tjekket `topics`.
+- HACS installs the latest **release**. Without releases, HACS uses the latest commit on the
+  repository's **default branch**. The default branch is currently the development branch
+  `claude/norlys-public-charging-integration-gke6od`. Merge it into `main`, set `main` as the
+  default branch, and publish a release (e.g. tag `v0.1.0`) before installing for everyday use.
+- The HACS validation in `.github/workflows/validate.yml` requires *topics* on the GitHub
+  repository (e.g. `home-assistant`, `hacs`, `home-assistant-integration`, `ev-charging`,
+  `norlys`, `monta`). Add them under *About → Topics* on GitHub; otherwise the HACS check
+  `topics` fails.
 
 ## Installation via HACS (custom repository)
 
-1. Åbn **HACS** i Home Assistant.
-2. Vælg menuen **⋮** øverst til højre → **Custom repositories** (Brugerdefinerede repositories).
-3. Indtast `https://github.com/phiko-misc/ha-norlys`, vælg typen **Integration**, og klik
-   **Tilføj**.
-4. Søg efter **Norlys Opladning** i HACS, åbn den, og klik **Download**. Vælg den nyeste version.
-5. Genstart Home Assistant: **Indstillinger → System → Genstart**.
-6. Gå til **Indstillinger → Enheder og tjenester → Tilføj integration**, og søg efter
-   **Norlys Opladning**.
+1. Open **HACS** in Home Assistant.
+2. Choose the **⋮** menu in the top right corner → **Custom repositories**.
+3. Enter `https://github.com/phiko-misc/ha-norlys`, choose the type **Integration**, and click
+   **Add**.
+4. Search for **Norlys Charging** in HACS, open it, and click **Download**. Choose the latest
+   version.
+5. Restart Home Assistant: **Settings → System → Restart**.
+6. Go to **Settings → Devices & services → Add integration**, and search for
+   **Norlys Charging**.
 
-### Manuel installation (uden HACS)
+### Manual installation (without HACS)
 
-Kopiér mappen `custom_components/norlys_public_charging` til `config/custom_components/` i din
-Home Assistant, og genstart. Opdateringer skal så også kopieres manuelt.
+Copy the folder `custom_components/norlys_public_charging` to `config/custom_components/` in
+your Home Assistant, and restart. Updates then also have to be copied manually.
 
-## Opsætning i brugerfladen
+## Setup in the UI
 
-Client ID og Client secret indtastes **kun lokalt i Home Assistant**. Læg dem aldrig i
-repositoryet, i YAML, i issues eller i en chat.
+The Client ID and Client secret are entered **only locally in Home Assistant**. Never put them
+in the repository, in YAML, in issues or in a chat.
 
-### 1. Forbind Monta Public API
+### 1. Connect the Monta Public API
 
-Hvis du ikke har en API-applikation endnu, så opret en i Monta til Public API (se Montas
-dokumentation på [docs.public-api.monta.com](https://docs.public-api.monta.com)) og giv den
-scopet `charge-transactions`.
+If you do not have an API application yet, create one for the Public API in Monta (see Monta's
+documentation at [docs.public-api.monta.com](https://docs.public-api.monta.com)) and give it
+the scope `charge-transactions`.
 
-Indtast **Client ID** og **Client secret**. Integrationen kontrollerer oplysningerne med tre
-kald: login (`POST /auth/token`), konto-id (fra login-svaret eller `GET /auth/me`) og én
-ladning (`GET /charges?page=0&perPage=1`).
+Enter the **Client ID** and **Client secret**. The integration verifies the credentials with
+three calls: login (`POST /auth/token`), account ID (from the login response or
+`GET /auth/me`) and one charging session (`GET /charges?page=0&perPage=1`).
 
-| Fejl i formularen | Betydning |
+| Error in the form | Meaning |
 |---|---|
-| Ugyldige oplysninger | Monta afviste Client ID/secret. |
-| Mangler adgang (scope) | Applikationen mangler scopet `charge-transactions`. |
-| For mange forespørgsler | Monta svarede 429, eller kontoen holder stadig en pause efter et 429-svar (så sendes intet). Vent et minut, og prøv igen. |
-| Kan ikke forbinde | Netværksfejl eller fejl hos Monta (5xx). |
+| Monta rejected the client ID or client secret. | Monta did not accept the Client ID/secret. |
+| The API application lacks the scope charge-transactions. | The application does not have the scope `charge-transactions`. |
+| Monta's request limit was reached. Wait a minute and try again. | Monta responded with 429, or the account is still in a pause after a 429 response (in which case nothing is sent). Wait a minute and try again. |
+| Could not reach the Monta Public API. Try again later. | Network error or an error at Monta (5xx). |
 
-Kontoen identificeres ved en nøgle, der er afledt af Monta-bruger-id'et (en SHA-256-værdi). Nøglen
-er et pseudonym, ikke en hemmelighed: et numerisk bruger-id kan i princippet findes ud fra den
-ved at afprøve mulige værdier. Samme Monta-konto kan ikke tilføjes to gange.
+The account is identified by a key derived from the Monta user ID (a SHA-256 value). The key
+is a pseudonym, not a secret: a numeric user ID can in principle be recovered from it by
+trying possible values. The same Monta account cannot be added twice.
 
-### 2. Abonnementsvilkår
+### 2. Subscription terms
 
-| Felt | Startværdi | Bemærkning |
+| Field | Initial value | Note |
 |---|---|---|
-| Abonnementets navn | Oplad Ude 15 | Kun til visning. |
-| Inkluderede kWh pr. kalendermåned | 250 | Decimalkomma eller -punktum. |
-| Abonnementspris pr. måned (kr.) | 499 | Startværdi; kan ændres fra en given måned. |
-| Gælder fra måned | indeværende måned | Hele kalendermåneder (`ÅÅÅÅ-MM`, årene 2000–2099, uden mellemrum). |
-| Al offentlig opladning på kontoen er omfattet | fra | Uden bekræftelsen beregnes ingen pakke- eller merudgift (status *Ubestemt*). |
+| Plan name | Oplad Ude 15 | For display only. |
+| Included kWh per calendar month | 250 | Decimal comma or point. |
+| Subscription price per month (DKK) | 499 | Initial value; can be changed from a given month. |
+| Valid from month (YYYY-MM) | current month | Whole calendar months (`YYYY-MM`, years 2000–2099, no spaces). |
+| All public charging on this Monta account is covered by the subscription | off | Without this confirmation, no package or extra cost is calculated (status *Undetermined*). |
 
-Findes der allerede et arkiv for samme Monta-konto (fx efter at integrationen blev fjernet og
-tilføjet igen), springes dette trin over, og arkivet med dets vilkår og historik genbruges.
+If an archive already exists for the same Monta account (e.g. after the integration was
+removed and added again), this step is skipped, and the archive with its terms and history is
+reused.
 
-Efter opsætningen henter integrationen historikken i baggrunden. Sensoren *Historikimport*
-viser fremdriften.
+After setup, the integration fetches the history in the background. The *History import*
+sensor shows the progress.
 
-### Fornyede eller nye API-oplysninger
+### Renewed or new API credentials
 
-- **Genautentificering:** Afviser Monta oplysningerne, starter Home Assistant et
-  genautentificeringsforløb. Indtast den fornyede secret.
-- **Omkonfigurér:** Under integrationens menu kan Client ID og secret udskiftes.
+- **Re-authentication:** If Monta rejects the credentials, Home Assistant starts a
+  re-authentication flow. Enter the renewed secret.
+- **Reconfigure:** The Client ID and secret can be replaced from the integration's menu.
 
-I begge tilfælde skal oplysningerne tilhøre **samme Monta-konto**; en anden konto afvises.
-Historik, enheds-id'er og indstillinger bevares. Vil du skifte konto, så tilføj integrationen
-igen med den nye konto. Den får sit eget arkiv, og den gamle historik bevares adskilt.
+In both cases the credentials must belong to the **same Monta account**; a different account
+is rejected. History, device IDs and settings are kept. To switch accounts, add the
+integration again with the new account. It gets its own archive, and the old history is kept
+separately.
 
-## Indstillinger
+## Settings
 
-**Indstillinger → Enheder og tjenester → Norlys Opladning → Konfigurér** har fire punkter.
-Ændringer træder i kraft uden genindlæsning, og alle ændringer af vilkår, energitillæg,
-gebyrer og dækning logges i arkivet. Måneder angives som `ÅÅÅÅ-MM` i årene 2000–2099.
-Ændres opdateringsintervallet, synkroniseres der straks én gang, så næste hentning følger det
-nye interval.
+**Settings → Devices & services → Norlys Charging → Configure** has four items. Changes take
+effect without a reload, and all changes to terms, energy surcharge, fees and coverage are
+logged in the archive. Months are entered as `YYYY-MM` within the years 2000–2099. If the
+polling interval is changed, one synchronisation runs immediately, so that the next fetch
+follows the new interval.
 
-1. **Abonnementsvilkår fra en måned:** Nye vilkår gælder fra en hel kalendermåned. Tidligere
-   perioder bevares, så afsluttede måneder ikke omskrives i det stille. Vilkår for en måned,
-   der allerede er begyndt eller afsluttet, kræver en ekstra bekræftelse. Der beregnes **ingen
-   pro rata** ved opstart eller pakkeskift midt i en måned.
-2. **Energitillæg for en måned:** Sats i kr./kWh for **én** måned med status *Offentliggjort*
-   eller *Budgetskøn* og en valgfri kilde. Satsen bruges **aldrig** automatisk i en ny måned.
-   Uden sats er energitillæg, merudgift og i alt *ukendt*, ikke 0. Undtagelse: i en måned
-   uden brugte pakke-kWh er energitillægget 0 uanset satsen.
-3. **Gebyrer og faktura for en måned:** Gebyrer medregnes kun, når de er angivet særskilt. Det
-   fakturerede beløb er kun til sammenligning og regnes først som bekræftet, når du har sat
-   flueben.
-4. **Synkronisering:**
+1. **Subscription terms from a month:** New terms apply from a whole calendar month. Earlier
+   periods are kept, so completed months are not silently rewritten. Terms for a month that
+   has already started or ended require an extra confirmation. **No pro rata** is calculated
+   when a subscription starts or the package changes in the middle of a month.
+2. **Energy surcharge for a month:** Rate in DKK/kWh for **one** month, with status
+   *Published* or *Budget estimate* and an optional source. The rate is **never** used
+   automatically in a new month. Without a rate, the energy surcharge, extra cost and total
+   are *unknown*, not 0. Exception: in a month without used package kWh, the energy surcharge
+   is 0 regardless of the rate.
+3. **Fees and invoice for a month:** Fees are only included when they are stated separately.
+   The invoiced amount is for comparison only and only counts as confirmed once you have ticked
+   *Confirmed against the actual invoice*.
+4. **Synchronisation:**
 
-| Indstilling | Standard | Interval |
+| Setting | Default | Range |
 |---|---|---|
-| Opdateringsinterval | 15 min | 15–180 min |
-| Forespørgsler pr. minut (eget budget) | 3 | 1–6 (Monta dokumenterer 10/min) |
-| Data regnes som forældede efter | 3 timer | 1–72 timer |
-| Fuld kontrol af arkivet | hver 30. dag | 7–365 dage |
+| Polling interval (minutes) | 15 min | 15–180 min |
+| Own request budget per minute | 3 | 1–6 (Monta documents 10/min) |
+| Show data as stale after (hours) | 3 hours | 1–72 hours |
+| Days between full checks | every 30 days | 7–365 days |
 
-## Enheder
+## Entities
 
-Alle beløb er i DKK og gælder **indeværende kalendermåned** i Home Assistants tidszone, medmindre
-andet er nævnt. Ukendte værdier vises som *ukendt*, aldrig som 0.
+All amounts are in DKK and apply to the **current calendar month** in Home Assistant's time
+zone, unless stated otherwise. Unknown values are shown as *unknown*, never as 0.
 
-| Enhed | Forklaring |
+| Entity | Description |
 |---|---|
-| Opladet denne måned | kWh fra ladninger, der er stoppet i måneden. Attributter: antal ladninger, heraf med 0 kWh, ukendt energi og ikke-afsluttede. |
-| Brugte pakke-kWh / Resterende pakke-kWh | Pakkeforbrug efter vilkårene for måneden. |
-| Overforbrug | kWh ud over pakken. |
-| Registreret pris denne måned | Summen af feltet `price` fra Monta. Det er ikke nødvendigvis det, Norlys fakturerer. |
-| Beregnet pris for overforbrug | Den andel af den registrerede pris, der falder på overforbruget. |
-| Energitillæg / Energitillæg sats | Tillæg på brugte pakke-kWh samt månedens sats med status og kilde. |
-| Abonnement | Månedsprisen fra de gældende vilkår. |
-| Merudgift (skøn) | Overforbrug + energitillæg + ikke-omfattede ladninger + særskilt angivne gebyrer. |
-| I alt denne måned (skøn) / I alt sidste måned (skøn) | Abonnement + merudgift. |
-| Beregningsstatus | *Fuldstændig*, *Foreløbig*, *Ubestemt* eller *Ikke konfigureret*; attributten `issues` angiver årsagen. |
-| Seneste ladning | Stoptidspunkt for den seneste ladning. |
-| Seneste vellykkede synkronisering, Historikimport, Forældede data | Diagnostik. |
-| Knappen Anmod om fuld kontrol | Starter en fuld kontrol af arkivet. Det gør tjenesten `norlys_public_charging.request_full_check` også. Begge kan kun bruges af administratorer og automatiseringer. Kører en fuld kontrol allerede, sættes der ingen ny i kø; knappen og tjenesten skriver kun en INFO-linje i loggen, mens panelet viser *kører allerede*. Trykker en bruger uden administratorrettigheder, afvises anmodningen, men Home Assistant har allerede opdateret knappens tidspunkt for seneste tryk (det sker, før integrationen kan afvise). |
+| Charged this month | kWh from charging sessions that stopped in the month. Attributes: number of sessions, and how many of them have 0 kWh, unknown energy or are not finished. |
+| Package kWh used / Package kWh remaining | Package usage according to the terms for the month. |
+| Overage energy | kWh beyond the package. |
+| Recorded price this month | The sum of the `price` field from Monta. This is not necessarily what Norlys invoices. |
+| Calculated overage price | The share of the recorded price that falls on the overage. |
+| Energy surcharge / Energy surcharge rate | Surcharge on used package kWh, and the month's rate with status and source. |
+| Subscription | The monthly price from the applicable terms. |
+| Extra cost (estimate) | Overage + energy surcharge + sessions not covered + separately stated fees. |
+| Total this month (estimate) / Total last month (estimate) | Subscription + extra cost. |
+| Calculation status | *Complete*, *Provisional*, *Undetermined* or *Not configured*; the attribute `issues` gives the reason. |
+| Latest charge | Stop time of the latest charging session. |
+| Last successful sync, History import, Stale data | Diagnostics. |
+| Request full check button | Starts a full check of the archive. The service `norlys_public_charging.request_full_check` does the same. Both can only be used by administrators and automations. If a full check is already running, no new one is queued; the button and the service only write an INFO line to the log, while the panel shows *A full check is already running and covers this request.* If a user without administrator rights presses the button, the request is rejected, but Home Assistant has already updated the button's last-pressed time (this happens before the integration can reject it). |
 
-## Historikpanel og CSV-eksport
+## History panel and CSV export
 
-Panelet **Norlys Opladning** i sidebaren er kun synligt for administratorer. Det henter data
-over Home Assistants godkendte WebSocket-forbindelse; hvert svar indeholder højst 12 måneder
-eller 50 ladninger.
+The **Norlys Charging** panel in the sidebar is only visible to administrators. It fetches
+data over Home Assistant's authenticated WebSocket connection; each response contains at most
+12 months or 50 charging sessions.
 
-- **Oversigt:** den aktuelle måned, synkroniseringsstatus og en månedstabel (12 pr. side).
-  Advarsler viser måneder, som den fulde kontrol ikke kunne læse (med tidspunkt for næste
-  forsøg), måneder, som importen sprang over, og antallet af ladninger, der ikke hører til nogen
-  måned.
-- **Måned:** månedsvælger, forrige/næste, beregningen for måneden og ladningerne (50 pr. side).
-  Månedslisten begynder ved den ældste ladning (eller en tidligere måned med bemærkningen
-  *ladning uden brugbart id*). Tidsstempler før 2. januar 2000 eller fra
-  31. december 2099 (UTC) regnes som ukendte (se [Beregningsmodel og forbehold](#beregningsmodel-og-forbehold)).
-  Hver ladning viser fordelingen (Pakke, Delt, Overforbrug, 0 kWh, Ubestemt).
-- **Pakkedækning pr. ladning:** *Automatisk*, *Omfattet* eller *Ikke omfattet*. Brug *Ikke
-  omfattet* til ladninger, som abonnementet ikke dækker, fx på andre operatørers ladere. De
-  bruger så ingen pakke-kWh, og hele den registrerede pris tæller som merudgift. Ændringer
-  logges med en valgfri note.
+- **Overview:** the current month, the synchronisation status and a month table (12 per page).
+  Warnings show months that the full check could not read (with the time of the next
+  attempt), months that the import skipped, and the number of charging sessions that do not
+  belong to any month.
+- **Month:** month picker, Previous/Next, the calculation for the month and the charging
+  sessions (50 per page). The month list starts at the oldest session (or at an earlier month
+  that has the note about a charge without a usable id). Timestamps before 2 January 2000 or
+  from 31 December 2099 (UTC) are treated as unknown (see
+  [Calculation model and caveats](#calculation-model-and-caveats)). Each session shows its
+  allocation (Package, Split, Overage, 0 kWh, Undetermined).
+- **Package coverage per session:** *Automatic*, *Covered* or *Not covered*. Use *Not covered*
+  for sessions that the subscription does not cover, e.g. on other operators' chargers. They
+  then use no package kWh, and the whole recorded price counts as extra cost. Changes are
+  logged with an optional note.
 
-![Historikpanelet – en måned (testdata)](docs/images/panel-maaned.png)
+![History panel – a month (test data)](docs/images/panel-month.png)
 
-*Billederne viser testdata fra testene, ikke en rigtig konto.*
+*The screenshots show test data from the tests, not a real account.*
 
-**CSV-eksport** (en måned eller hele historikken, standard-CSV eller dansk Excel med semikolon,
-decimalkomma og BOM):
+**CSV export** (one month or the whole history, as standard CSV or as *CSV for Danish Excel*
+with semicolons, decimal commas and a BOM):
 
-- Panelet beder om en signeret adresse, som gælder i 60 sekunder og kun for den indloggede
-  bruger. Endpointet `/api/norlys_public_charging/export/{entry_id}` kræver desuden login og
-  administratorrettigheder.
-- Filen dannes i hukommelsen og sendes med `Cache-Control: no-store`. Der skrives intet til
-  `www/` eller andre steder på disken.
-- Fritekst, der kunne tolkes som en regnearksformel, får en apostrof foran: når den starter
-  med `=`, `+`, `-`, `@`, tabulator eller linjeskift (også efter indledende mellemrum), og når
-  et af tegnene `=`, `+`, `-`, `@` følger efter `,`, `;`, tabulator eller linjeskift inde i
-  feltet.
-- Filen indeholder ingen ladestander- eller adresseoplysninger.
-- *Hele historikken* omfatter de måneder, panelet viser. Ladninger, der ikke hører til nogen af
-  dem (se advarslen om ladninger uden måned i oversigten), bliver i arkivet, men kommer ikke
-  med i eksporten.
+- The panel requests a signed URL that is valid for 60 seconds and only for the logged-in
+  user. The endpoint `/api/norlys_public_charging/export/{entry_id}` additionally requires
+  login and administrator rights.
+- The file is generated in memory and sent with `Cache-Control: no-store`. Nothing is written
+  to `www/` or anywhere else on disk.
+- Free text that could be interpreted as a spreadsheet formula is prefixed with an apostrophe:
+  when it starts with `=`, `+`, `-`, `@`, a tab or a line break (also after leading spaces),
+  and when one of the characters `=`, `+`, `-`, `@` follows `,`, `;`, a tab or a line break
+  inside the field.
+- The file contains no charge point or address information.
+- *Whole history* covers the months that the panel shows. Sessions that do not belong to any
+  of them (see the warning about sessions without a month in the overview) remain in the
+  archive but are not included in the export.
 
-## Langtidsstatistik
+## Long-term statistics
 
-Integrationen skriver to eksterne statistikker med timeværdier efter stoptidspunkt:
+The integration writes two external statistics with hourly values by stop time:
 
-- `norlys_public_charging:energy_<nøgle>` – kWh
-- `norlys_public_charging:recorded_price_<nøgle>` – registreret pris i DKK
+- `norlys_public_charging:energy_<key>` – kWh
+- `norlys_public_charging:recorded_price_<key>` – recorded price in DKK
 
-`<nøgle>` er den hashede kontonøgle. Statistikkerne kan vises i et *Statistik-graf*-kort.
-Ændres historikken (fx en senere priskorrektion), genberegnes statistikken. SQLite-arkivet
-er stadig kilden. Integrationen skriver ikke direkte i Recorder-databasen, kun gennem Home
-Assistants dokumenterede statistik-API.
+`<key>` is the hashed account key. The statistics can be shown in a *Statistics graph* card.
+If the history changes (e.g. a later price correction), the statistics are recalculated. The
+SQLite archive remains the source. The integration does not write directly to the Recorder
+database, only through Home Assistant's documented statistics API.
 
-## Synkronisering og API-forbrug
+## Synchronisation and API usage
 
-Kun dokumenterede endpoints bruges: `POST /auth/token`, `POST /auth/refresh`, `GET /auth/me`,
-`GET /charges` og `GET /charges/{id}`. Der bruges ingen Partner API, app-endpoints, webhooks
-eller ændringsmarkører.
+Only documented endpoints are used: `POST /auth/token`, `POST /auth/refresh`, `GET /auth/me`,
+`GET /charges` and `GET /charges/{id}`. No Partner API, app endpoints, webhooks or change
+markers are used.
 
-- **Løbende:** Ved hver opdatering (standard hvert 15. minut, se *Opdateringsinterval*) hentes
-  et vindue med forrige og indeværende måned efter `createdAt`, side for side (højst 100 pr.
-  side). Vinduet overlapper bevidst.
-- **Ved start af Home Assistant** venter integrationen højst 20 sekunder på Monta og viser
-  ellers arkivets data. Synkroniseringen fortsætter så i baggrunden med det samme, fx når et
-  nyt login har brugt minuttets forespørgselsbudget. Home Assistants opstart venter ikke på
-  denne fortsættelse.
-- **Første import:** Ældre måneder hentes én ad gangen i baggrunden. Importen genoptages efter
-  en genstart, og hver måned gemmes i én samlet transaktion.
-- **Kontroller:** Siderne kontrolleres mod `meta` (sideantal, antal poster og dubletter). Ved
-  uoverensstemmelse hentes måneden igen senere. Lykkes det ikke efter fem forsøg, ventes der
-  1, 2, 4 … højst 24 timer, før måneden prøves igen. Efter tre mislykkede job går importen videre
-  til ældre måneder; måneden forbliver ubekræftet, ses i attributten `import_skipped_months`
-  og prøves igen af hulreparationen (forrige måned af den løbende synkronisering). Når måneden
-  er læst, forsvinder den fra listen.
-- **Dubletter og rettelser:** Ladninger identificeres ved `id`; den nyeste `updatedAt` vinder,
-  og tidligere versioner gemmes som revisioner.
-- **Ladninger uden brugbart id:** Leverer Monta en ladning, hvis `id` ikke er et almindeligt
-  heltal, kan den ikke gemmes. Den tælles stadig med i sidekontrollen, så månedens øvrige
-  ladninger gemmes som normalt. Antallet gemmes pr. oprettelsesmåned sammen med det tidligste
-  og seneste tidspunkt, ladningen kan afregnes efter (stoptid, ellers start- eller
-  oprettelsestid). Månederne fra oprettelsesmåneden – eller en tidligere afregningsmåned, fx
-  når en offline lader indberetter en ladning efter midnat – til den seneste mulige
-  afregningsmåned får bemærkningen *ladning uden brugbart id* og er mindst *Foreløbig*.
-  Den seneste måned er mindst måneden efter oprettelsen, og indeværende måned så længe
-  ladningen hverken har en stoptid eller er afsluttet. I den gennemgang markeres ingen
-  ladninger som manglende fra API'et, og en advarsel i loggen nævner måneden.
-  Oprettelsesmåneder før forrige måned læses igen én gang i døgnet (én måned ad gangen,
-  normalt én forespørgsel), så en ladning, Monta har rettet, gemmes, og bemærkningerne følger
-  ladningens status; forrige og indeværende måned læses alligevel ved hver løbende
-  synkronisering (standard hvert 15. minut). Kun en
-  gennemgang, der dækker hele måneden (eller den løbende måned frem til nu), kan nulstille
-  antallet; et afbrudt eller forsinket job gør det ikke. Historikimporten afslutter aldrig ud
-  fra sådanne ladninger alene: mangler der kun dem i Montas total efter en måned med
-  ladninger, spørger den Monta med én forespørgsel, om der findes ældre ladninger, og
-  fortsætter som normalt, hvis der gør. Måneder med bemærkningen vises i historikken, også
-  hvis de ligger før den ældste gemte ladning.
-- **Ikke-afsluttede ladninger:** Ladninger ældre end vinduet kontrolleres enkeltvis med
-  `GET /charges/{id}` i begrænsede baggrundsjob. Fejler en kontrol, ventes der 30 min, 1 t,
-  2 t … højst 24 t, og kontrolplanen for ladningen rykkes ikke frem. Et 403-svar for en enkelt
-  ladning behandles som en API-fejl og starter ikke genautentificering.
-- **Fuld kontrol:** Hver 30. dag (eller når du beder om det) gennemgås hele historikken igen,
-  én måned ad gangen. Kan en måned ikke læses konsistent, registreres kontrollen **ikke** som
-  gennemført: måneden vises i `full_check_failed_months`, og kontrollen gentages efter 1, 2, 4 …
-  dage, dog højst det indstillede interval. Tidspunktet står i attributten `full_check_retry_at`.
-  Afsluttede job slettes efter 30 dage, undtagen job fra en fuld kontrol, der stadig kører.
-- **Forsvinder en ladning fra API'et,** slettes den ikke. Den markeres som "ikke længere i API",
-  og måneden vises som begrænset.
-- **Forespørgselsbudget:** Integrationen sender højst det indstillede antal forespørgsler pr.
-  minut (standard 3, højst 6; Montas dokumenterede grænse er 10). Ved 429 respekteres `Retry-After`, uden aktiv ventesløjfe.
-  Budgettet og en pause gælder pr. Monta-konto og bevares ved genindlæsning; under en pause
-  viser opdateringen arkivets data uden at sende noget, og genautentificering venter også
-  (formularen viser *For mange forespørgsler* uden at sende noget). Skal integrationen logge
-  ind under en pause (ingen gemte tokens), prøver Home Assistant opsætningen igen senere.
-- **Netværksfejl:** Ingen genautentificering, intet nulstilles, og historikken bevares.
-  *Forældede data* slår til efter 3 timer uden vellykket synkronisering.
-- **Afvist login:** Start af genautentificeringsforløb (se ovenfor). Baggrundsjobbene holder
-  pause og prøver igen efter 30 minutter, så en midlertidig afvisning ikke stopper dem for
-  altid. Tokens fra tidligere oplysninger genbruges aldrig efter ny Client ID eller secret.
-- **Uventede fejl** i baggrundsjobbene (fx en diskfejl) logges som fejl med detaljer, og der
-  ventes 1, 2, 4 … højst 60 minutter, før der prøves igen; baggrundsjobbene stopper ikke.
-- **Tokens:** Access- og refresh-token gemmes i Home Assistants private lager (`.storage`).
-  Refresh-tokens roteres og gemmes straks, og der kører aldrig to fornyelser samtidig.
+- **Ongoing:** On each update (by default every 15 minutes, see *Polling interval*), a window
+  covering the previous and the current month by `createdAt` is fetched, page by page (at most
+  100 per page). The window overlaps deliberately.
+- **When Home Assistant starts,** the integration waits at most 20 seconds for Monta and
+  otherwise shows the archive's data. The synchronisation then continues in the background
+  straight away, e.g. when a new login has used up the minute's request budget. Home
+  Assistant's startup does not wait for this continuation.
+- **First import:** Older months are fetched one at a time in the background. The import
+  resumes after a restart, and each month is saved in a single transaction.
+- **Checks:** Pages are checked against `meta` (page count, number of items and duplicates).
+  On a mismatch, the month is fetched again later. If this does not succeed after five
+  attempts, the integration waits 1, 2, 4 … at most 24 hours before the month is retried.
+  After three failed jobs, the import moves on to older months; the month remains unverified,
+  appears in the attribute `import_skipped_months` and is retried by the gap repair (the
+  previous month by the ongoing synchronisation). Once the month has been read, it disappears
+  from the list.
+- **Duplicates and corrections:** Charging sessions are identified by `id`; the newest
+  `updatedAt` wins, and earlier versions are stored as revisions.
+- **Charges without a usable id:** If Monta returns a charge whose `id` is not a plain
+  integer, it cannot be stored. It is still counted in the page check, so the month's other
+  sessions are stored as normal. The count is stored per creation month, together with the
+  earliest and latest time the charge could be billed on (stop time, otherwise start or
+  creation time). The months from the creation month – or an earlier billing month, e.g. when
+  an offline charger reports a session after midnight – up to the latest possible billing
+  month get the note about a charge without a usable id and are at least *Provisional*. The
+  latest month is at least the month after creation, and it is the current month as long as
+  the charge has no stop time and is not finished. In that pass, no sessions are marked as
+  missing from the API, and a warning in the log names the month. Creation months before the
+  previous month are re-read once a day (one month at a time, normally one request), so that a
+  charge Monta has corrected is stored and the notes follow the charge's status; the previous
+  and the current month are read anyway on every ongoing synchronisation (by default every
+  15 minutes). Only a pass that covers the whole month (or the current month up to now) can
+  reset the count; an interrupted or delayed job does not. The history import never finishes
+  on the basis of such charges alone: if only they are missing from Monta's total after a
+  month with sessions, it asks Monta with one request whether older sessions exist, and
+  continues as normal if they do. Months with the note are shown in the history, even if they
+  are before the oldest stored session.
+- **Unfinished sessions:** Sessions older than the window are checked individually with
+  `GET /charges/{id}` in limited background jobs. If a check fails, the integration waits
+  30 min, 1 h, 2 h … at most 24 h, and the check schedule for the session is not moved
+  forward. A 403 response for a single session is treated as an API error and does not start
+  re-authentication.
+- **Full check:** Every 30 days (or when you request it), the whole history is read again,
+  one month at a time. If a month cannot be read consistently, the check is **not** recorded
+  as completed: the month appears in `full_check_failed_months`, and the check is repeated
+  after 1, 2, 4 … days, but no later than the configured interval. The time is in the attribute
+  `full_check_retry_at`. Completed jobs are deleted after 30 days, except jobs belonging to a
+  full check that is still running.
+- **If a session disappears from the API,** it is not deleted. It is marked as "no longer in
+  API", and the month is shown as limited.
+- **Request budget:** The integration sends at most the configured number of requests per
+  minute (default 3, maximum 6; Monta's documented limit is 10). On a 429 response,
+  `Retry-After` is respected, without busy waiting. The budget and any pause apply per Monta
+  account and are kept across reloads; during a pause, the update shows the archive's data
+  without sending anything, and re-authentication also waits (the form shows *Monta's request
+  limit was reached. Wait a minute and try again.* without sending anything). If the
+  integration has to log in during a pause (no stored tokens), Home Assistant retries the
+  setup later.
+- **Network errors:** No re-authentication, nothing is reset, and the history is kept.
+  *Stale data* turns on after 3 hours without a successful synchronisation.
+- **Rejected login:** Starts the re-authentication flow (see above). The background jobs
+  pause and retry after 30 minutes, so that a temporary rejection does not stop them
+  permanently. Tokens from previous credentials are never reused after a new Client ID or
+  secret has been entered.
+- **Unexpected errors** in the background jobs (e.g. a disk error) are logged as errors with
+  details, and the integration waits 1, 2, 4 … at most 60 minutes before retrying; the
+  background jobs do not stop.
+- **Tokens:** Access and refresh tokens are stored in Home Assistant's private storage
+  (`.storage`). Refresh tokens are rotated and stored immediately, and two renewals never run
+  at the same time.
 
-## Beregningsmodel og forbehold
+## Calculation model and caveats
 
-Modellen for en måned:
+The model for a month:
 
-1. Ladninger grupperes efter **stoptidspunkt** i Home Assistants tidszone (sommertid håndteres).
-2. Energi er `consumedKwh`. Feltet `cost` bruges ikke.
-3. Pakkens kWh bruges **kronologisk**. Den ladning, der krydser grænsen, deles forholdsmæssigt.
-4. **Pris for overforbrug** = den registrerede pris (`price`) for de kWh, der ligger ud over
-   pakken.
-5. **Energitillæg** = brugte pakke-kWh × månedens sats.
-6. **Merudgift** = pris for overforbrug + energitillæg (+ ikke-omfattede ladninger +
-   særskilt angivne gebyrer).
-7. **I alt** = abonnement + merudgift. Alle beløb regnes med `Decimal` og afrundes til øre pr.
-   komponent.
+1. Charging sessions are grouped by **stop time** in Home Assistant's time zone (daylight
+   saving time is handled).
+2. Energy is `consumedKwh`. The `cost` field is not used.
+3. The package kWh are used **chronologically**. The session that crosses the limit is split
+   proportionally.
+4. **Overage price** = the recorded price (`price`) for the kWh that lie beyond the package.
+5. **Energy surcharge** (called *energitillæg* on Norlys's website) = used package kWh × the
+   month's rate.
+6. **Extra cost** = overage price + energy surcharge (+ sessions not covered + separately
+   stated fees).
+7. **Total** = subscription + extra cost. All amounts are calculated with `Decimal` and
+   rounded to 0.01 DKK per component.
 
-**Eksempel** (testdata for november 2026, Oplad Ude 15, energitillæg 1,35 kr./kWh
-offentliggjort): 29 ladninger, heraf 23 med energi og 6 med 0 kWh, i alt 482,72 kWh og
-1.692,30 kr. registreret. Pakke 250 kWh → overforbrug 232,72 kWh → pris for overforbrug
-814,37 kr.; energitillæg 250 × 1,35 = 337,50 kr.; merudgift 1.151,87 kr.; i alt 499 +
-1.151,87 = **1.650,87 kr.**
+**Example** (test data for November 2026, Oplad Ude 15, energy surcharge 1.35 DKK/kWh,
+published): 29 sessions, of which 23 with energy and 6 with 0 kWh, a total of 482.72 kWh and
+1,692.30 DKK recorded. Package 250 kWh → overage 232.72 kWh → overage price 814.37 DKK;
+energy surcharge 250 × 1.35 = 337.50 DKK; extra cost 1,151.87 DKK; total 499 + 1,151.87 =
+**1,650.87 DKK**.
 
-**Forbehold:**
+**Caveats:**
 
-- Det er et **skøn**, ikke en faktura. Norlys' faktura er afgørende. Indtast den gerne under
-  *Gebyrer og faktura* for at sammenligne.
-- Linjen "Operatørtransaktion – Afregning på Wallet-saldo" i Monta er **ikke** en
-  tilbagebetaling og indgår ikke i beregningen.
-- Pakken gælder efter Norlys' vilkår; integrationen kan ikke selv se, om en ladning er omfattet.
-  Marker undtagelser som *Ikke omfattet* i panelet.
-- Andre Monta-konti beregnes kun, når du udtrykkeligt bekræfter, at opladningen er omfattet.
-  Ladninger markeret *Ikke omfattet* (antal, kWh og pris) vises også, når der ikke er vilkår,
-  eller dækningen ikke er bekræftet.
-- Der er **ingen pro rata-regel**, hverken ved opstart eller pakkeskift midt i en måned.
-- **Manglende oplysninger bliver aldrig til 0.** Ukendt energi gør de efterfølgende fordelinger
-  ubestemte, og en ufuldstændig synkronisering gør måneden *Foreløbig* eller *Ubestemt*.
-  Datakvalitetsproblemer (ukendt energi, manglende eller negativ pris, anden valuta, manglende
-  stoptid) gør altid måneden mindst *Foreløbig*; en negativ pris bruges aldrig som et beløb.
-  En ladning uden kendt status regnes som ikke afsluttet. En pris på præcis 0 kræver ingen
-  valuta. Tidsstempler før 2. januar 2000 eller fra 31. december 2099 (UTC), fx `1970-01-01`
-  eller `9999-12-31`, regnes som ukendte; grænserne sikrer, at ethvert kendt tidspunkt i
-  enhver tidszone hører til en måned mellem 2000-01 og 2099-12. En afsluttet ladning med ukendt stoptid henføres efter starttid (eller
-  oprettelsestid) og gør måneden mindst *Foreløbig* (manglende stoptid). Ladninger, der ikke
-  kan henføres til nogen måned, der kan vises – uden noget brugbart tidspunkt eller med en
-  stoptid efter indeværende måned – tælles i oversigtens advarsel og i attributten
-  `sessions_without_month`; de indgår ikke i nogen beregning, før de kan placeres.
-  Ladninger med 0 kWh bevares; positiv energi tæller med, også hvis ladningen stoppede med en
-  fejl.
+- This is an **estimate**, not an invoice. Norlys's invoice is decisive. You can enter it
+  under *Fees and invoice* to compare.
+- The line "Operator transaction – settlement on Wallet balance" in Monta is **not** a refund
+  and is not included in the calculation.
+- The package applies according to Norlys's terms; the integration cannot tell by itself
+  whether a session is covered. Mark exceptions as *Not covered* in the panel.
+- Other Monta accounts are only calculated when you explicitly confirm that the charging is
+  covered. Sessions marked *Not covered* (count, kWh and price) are also shown when there are
+  no terms or the coverage has not been confirmed.
+- There is **no pro rata rule**, neither when a subscription starts nor when the package
+  changes in the middle of a month.
+- **Missing information never becomes 0.** Unknown energy makes the subsequent allocations
+  undetermined, and an incomplete synchronisation makes the month *Provisional* or
+  *Undetermined*. Data quality problems (unknown energy, missing or negative price, another
+  currency, missing stop time) always make the month at least *Provisional*; a negative price
+  is never used as an amount. A session without a known status is treated as not finished. A
+  price of exactly 0 requires no currency. Timestamps before 2 January 2000 or from
+  31 December 2099 (UTC), e.g. `1970-01-01` or `9999-12-31`, are treated as unknown; these
+  limits ensure that every known time in every time zone belongs to a month between 2000-01
+  and 2099-12. A finished session with an unknown stop time is assigned by its start time (or
+  creation time) and makes the month at least *Provisional* (missing stop time). Sessions that
+  cannot be assigned to any month that can be shown – without any usable time or with a stop
+  time after the current month – are counted in the overview's warning and in the attribute
+  `sessions_without_month`; they are not included in any calculation until they can be
+  placed. Sessions with 0 kWh are kept; positive energy counts, even if the session stopped
+  with an error.
 
-## Opdatering
+## Updating
 
-1. Tag en backup: **Indstillinger → System → Sikkerhedskopier**.
-2. HACS viser en opdatering under **Norlys Opladning**. Klik **Opdater/Download**.
-3. Genstart Home Assistant.
+1. Take a backup: **Settings → System → Backups**.
+2. HACS shows an update under **Norlys Charging**. Click **Update/Download**.
+3. Restart Home Assistant.
 
-Ændres arkivets skema i en ny version, migreres det automatisk ved start, og der gemmes først
-en kopi (`archive_<nøgle>.sqlite3.schema<N>.bak`). Et arkiv fra en **nyere** version åbnes
-ikke af en ældre version; integrationen fejler i så fald synligt i stedet for at ændre filen.
+If the archive schema changes in a new version, the archive is migrated automatically on
+startup, and a copy is saved first (`archive_<key>.sqlite3.schema<N>.bak`). An archive from a
+**newer** version is not opened by an older version; in that case the integration fails
+visibly instead of changing the file.
 
-## Arkiv: placering, backup, gendannelse og fjernelse
+## Archive: location, backup, restore and removal
 
-- **Placering:** `<config>/norlys_public_charging/archive_<nøgle>.sqlite3`. Der er én fil pr.
-  Monta-konto, og `<nøgle>` er den afledte kontonøgle (se ovenfor). Filen ligger uden for
-  `custom_components` og `www`.
-- **Backup:** Arkivet ligger i konfigurationsmappen og kommer derfor med i Home Assistants
-  almindelige backups. Mens en backup tages, holder integrationen skrivninger tilbage, så
-  filen er konsistent. En integration, der startes under en backup, venter, til den er færdig;
-  det gælder også, når backuppen begynder midt i opstarten. Meldes afslutningen ikke, genoptages
-  skrivninger og opstart efter 30 minutter, medmindre Home Assistants backup-manager stadig
-  melder, at en backup oprettes. Så spørges der hvert minut, en advarsel i loggen fortæller, at
-  skrivninger venter, og efter højst 6 timer genoptages de under alle omstændigheder (med en
-  advarsel), fx hvis et Supervisor-job, som Home Assistant har startet, aldrig afsluttes.
-  Backups, der startes direkte i Supervisor (fx fra kommandolinjen eller et backup-tilføjelses-
-  program), meldes ikke af backup-manageren; for dem gælder grænsen på 30 minutter. Unload
-  venter ikke på backuppen; en tilbageholdt skrivning annulleres helt, aldrig halvt.
-- **Låst arkiv:** Er arkivfilen låst, disken fuld, eller sker der en I/O-fejl ved åbning, prøver
-  Home Assistant opsætningen igen automatisk. En ulæselig fil giver en synlig fejl.
-- **Gendannelse:** Gendan en Home Assistant-backup som normalt. Alternativt: stop Home
-  Assistant, kopiér arkivfilen tilbage til `<config>/norlys_public_charging/`, og start igen.
-  Filen skal høre til samme Monta-konto; en fil fra en anden konto afvises.
-- **Fjernelse:** Når integrationen slettes i brugerfladen, slettes de gemte tokens, mens
-  **arkivet og statistikken bevares**, så historikken ikke går tabt ved en fejl. Vil du fjerne
-  alt:
-  1. Slet integrationen under **Enheder og tjenester**.
-  2. Slet `<config>/norlys_public_charging/` (fx med File editor eller Samba).
-  3. Slet statistikkerne under **Udviklerværktøjer → Statistik**.
-  4. Afinstallér i HACS, og genstart.
+- **Location:** `<config>/norlys_public_charging/archive_<key>.sqlite3`. There is one file per
+  Monta account, and `<key>` is the derived account key (see above). The file is outside
+  `custom_components` and `www`.
+- **Backup:** The archive is in the configuration folder and is therefore included in Home
+  Assistant's regular backups. While a backup is being created, the integration holds back
+  writes so that the file is consistent. An integration that is started during a backup waits
+  until the backup has finished; this also applies when the backup begins in the middle of
+  startup. If the completion is not reported, writes and startup resume after 30 minutes,
+  unless Home Assistant's backup manager still reports that a backup is being created. In that
+  case the backup manager is asked again every minute, a warning in the log says that writes
+  are waiting, and after at most 6 hours they resume regardless (with a warning), e.g. if a
+  Supervisor job that Home Assistant has started never finishes. Backups started directly in
+  the Supervisor (e.g. from the command line or a backup add-on) are not reported by the
+  backup manager; the 30-minute limit applies to them. Unload does not wait for the backup; a
+  held-back write is cancelled completely, never halfway.
+- **Locked archive:** If the archive file is locked, the disk is full, or an I/O error occurs
+  when the archive is opened, Home Assistant retries the setup automatically. An unreadable
+  file causes a visible error.
+- **Restore:** Restore a Home Assistant backup as usual. Alternatively: stop Home Assistant,
+  copy the archive file back to `<config>/norlys_public_charging/`, and start it again. The
+  file must belong to the same Monta account; a file from another account is rejected.
+- **Removal:** When the integration is deleted in the UI, the stored tokens are deleted, while
+  **the archive and the statistics are kept**, so that the history is not lost by mistake. To
+  remove everything:
+  1. Delete the integration under **Devices & services**.
+  2. Delete `<config>/norlys_public_charging/` (e.g. with File editor or Samba).
+  3. Delete the statistics under **Developer tools → Statistics**.
+  4. Uninstall it in HACS, and restart.
 
-## Migrering fra en gammel YAML-opsætning
+## Migrating from an old YAML setup
 
-Har du tidligere hentet Monta-data med YAML (fx `rest`, `command_line`, scripts, pyscript eller
-AppDaemon), så undgå at to opsætninger poller samtidig. De deler forespørgselsgrænsen, og
-Montas refresh-tokens kan kun bruges én gang, så to klienter med samme applikation kan
-logge hinanden ud.
+If you previously fetched Monta data with YAML (e.g. `rest`, `command_line`, scripts, pyscript
+or AppDaemon), avoid having two setups poll at the same time. They share the request limit,
+and Monta's refresh tokens can only be used once, so two clients using the same application
+can log each other out.
 
-1. Tag en backup.
-2. Fjern eller udkommentér de gamle YAML-sensorer, kommandoer og automatiseringer, der kalder
-   Monta, og genstart.
-3. Kontrollér i loggen, at der ikke længere kommer kald fra den gamle opsætning.
-4. Installér og opsæt integrationen som beskrevet ovenfor. Indtast Client ID og secret i
-   brugerfladen. Integrationen læser ingen YAML, og en `norlys_public_charging:`-blok i
-   `configuration.yaml` giver en fejl i loggen.
-5. Fjern de gamle hemmeligheder fra `secrets.yaml`, når de ikke længere bruges.
-6. De gamle sensorers historik bliver i Recorder under deres gamle entity-id'er. Den nye
-   integration henter sin egen historik fra API'et. Giv ikke de nye enheder de gamle id'er,
-   hvis betydning eller enhed er forskellig.
+1. Take a backup.
+2. Remove or comment out the old YAML sensors, commands and automations that call Monta, and
+   restart.
+3. Check in the log that calls from the old setup no longer appear.
+4. Install and set up the integration as described above. Enter the Client ID and secret in
+   the UI. The integration reads no YAML, and a `norlys_public_charging:` block in
+   `configuration.yaml` causes an error in the log.
+5. Remove the old secrets from `secrets.yaml` once they are no longer used.
+6. The old sensors' history stays in the Recorder under their old entity IDs. The new
+   integration fetches its own history from the API. Do not give the new entities the old IDs
+   if their meaning or unit differs.
 
-## Diagnostik og fejlsøgning
+## Diagnostics and troubleshooting
 
-**Download diagnostik** under integrationen. Filen indeholder **ingen** Client ID, secret,
-tokens, konto-id, kontonøgle, ladnings-id'er eller ladesteder. Den indeholder versioner,
-indstillinger, status for tokens (ja/nej), forespørgselsbudget, synkroniseringsstatus,
-importfremdrift, antal poster i arkivet og månedssummer.
+Use **Download diagnostics** on the integration. The file contains **no** Client ID, secret,
+tokens, account ID, account key, charging session IDs or charging locations. It contains
+versions, settings, token status (yes/no), request budget, synchronisation status, import
+progress, the number of records in the archive and monthly totals.
 
-Fejlsøgningslog:
+Debug logging:
 
 ```yaml
 logger:
@@ -443,28 +465,30 @@ logger:
     custom_components.norlys_public_charging: debug
 ```
 
-| Symptom | Mulig årsag |
+| Symptom | Possible cause |
 |---|---|
-| *Forældede data* er tændt | Netværksfejl eller 429 i mere end 3 timer. Se attributterne `last_error` og `rate_limited_until`. |
-| Beregningsstatus *Ubestemt* | Energitillæg for måneden mangler, dækning er ikke bekræftet, eller en ladning mangler energi. Se `issues`. |
-| Genautentificering kræves | Client secret er fornyet eller applikationen slettet hos Monta. |
-| *Historikimport* står længe på *I gang* | Det er normalt ved lang historik; importen kører højst det indstillede antal forespørgsler pr. minut (standard 3). |
-| Integrationen står på *Prøver igen* | En backup er i gang, arkivfilen er låst, disken er fuld, eller Monta har bedt om en pause (429). Home Assistant prøver selv igen. |
+| *Stale data* is on | Network error or 429 for more than 3 hours. See the attributes `last_error` and `rate_limited_until`. |
+| Calculation status *Undetermined* | The energy surcharge for the month is missing, coverage is not confirmed, or a session has no energy. See `issues`. |
+| Re-authentication required | The Client secret has been renewed, or the application has been deleted at Monta. |
+| *History import* stays at *Running* for a long time | This is normal with a long history; the import uses at most the configured number of requests per minute (default 3). |
+| The integration keeps retrying setup | A backup is in progress, the archive file is locked, the disk is full, or Monta has asked for a pause (429). Home Assistant retries by itself. |
 
-## Privatliv og sikkerhed
+## Privacy and security
 
-- Client ID og secret gemmes kun i Home Assistants konfiguration; tokens i `.storage`.
-- Arkivet indeholder dine ladninger, som Monta leverer dem, inklusive felter om ladestander.
-  Det ligger kun lokalt og i dine backups. Behandl backups som private.
-- Panel, CSV, sensorattributter og diagnostik viser ingen ladestander- eller adresseoplysninger.
-- Panelet, WebSocket-kommandoerne, tjenesten, knappen til fuld kontrol og CSV-eksporten er kun
-  for administratorer (knap og tjeneste også for automatiseringer).
-- CSV-felter med fritekst neutraliseres mod regnearksformler, også efter `,`, `;`, tabulator og
-  linjeskift, så filen er sikker uanset hvilket skilletegn regnearket bruger.
-- Kontonøglen i enheds-, entitets- og statistik-id'er er et pseudonym, ikke en hemmelighed
-  (se *Opsætning*). Tokens vises aldrig i logs.
+- The Client ID and secret are stored only in Home Assistant's configuration; tokens are
+  stored in `.storage`.
+- The archive contains your charging sessions as Monta returns them, including charge point
+  fields. It is stored only locally and in your backups. Treat backups as private.
+- The panel, CSV, sensor attributes and diagnostics show no charge point or address
+  information.
+- The panel, the WebSocket commands, the service, the full check button and the CSV export are
+  for administrators only (the button and the service also for automations).
+- CSV fields with free text are neutralised against spreadsheet formulas, also after `,`, `;`,
+  tab and line break, so the file is safe regardless of which separator the spreadsheet uses.
+- The account key in device, entity and statistics IDs is a pseudonym, not a secret (see
+  *Setup in the UI*). Tokens are never shown in logs.
 
-## Udvikling og tests
+## Development and tests
 
 ```bash
 python3.14 -m venv .venv && . .venv/bin/activate
@@ -472,31 +496,33 @@ pip install -r requirements_test.txt
 pytest
 ```
 
-Testene kører uden netværk mod en falsk Monta-server, der implementerer de dokumenterede
-endpoints. De dækker blandt andet:
+The tests run without network access against a fake Monta server that implements the
+documented endpoints. Among other things, they cover:
 
-- novemberdata (482,72 kWh / 1.650,87 kr.)
-- login, genautentificering og tokenrotation
-- sidedeling, genstart midt i import, 429 og netværksfejl
-- manglende data, dubletter, priskorrektioner og gamle åbne ladninger
-- adskilte konti, månedsskift og sommertid, manglende energitillæg
-- mange års historik med begrænset antal forespørgsler
-- at arkiv-I/O aldrig kører i event-loopet, og at unload ikke efterlader job
-- backup under opstart og drift (også en backup, der aldrig slutter), låst arkiv, pause efter
-  429 på tværs af genindlæsning, at Home Assistants opstart ikke venter på synkroniseringen
-- usandsynlige tidsstempler, ladninger uden måned og ladninger uden brugbart id (løbende
-  synkronisering, import der ikke stopper for tidligt, afregning før oprettelsesmåneden,
-  daglig genlæsning og delvise gennemgange), migrering af arkivskemaet (også
-  udviklingsudgaver) og en ny backup midt i en udløbende pause
-- administratorkrav for tjeneste og knap, CSV-formelneutralisering og månedsgrænser
+- the November data (482.72 kWh / 1,650.87 DKK)
+- login, re-authentication and token rotation
+- paging, a restart in the middle of an import, 429 and network errors
+- missing data, duplicates, price corrections and old open sessions
+- separate accounts, month transitions and daylight saving time, a missing energy surcharge
+- many years of history with a limited number of requests
+- that archive I/O never runs in the event loop, and that unload leaves no jobs behind
+- backups during startup and operation (including a backup that never finishes), a locked
+  archive, a pause after 429 across reloads, and that Home Assistant's startup does not wait
+  for the synchronisation
+- implausible timestamps, sessions without a month and charges without a usable id (ongoing
+  synchronisation, an import that does not stop too early, billing before the creation month,
+  daily re-reading and partial passes), migration of the archive schema (including
+  development versions) and a new backup in the middle of an expiring pause
+- the administrator requirement for the service and the button, CSV formula neutralisation and
+  month limits
 
-GitHub Actions kører HACS-validering, hassfest og pytest
+GitHub Actions runs HACS validation, hassfest and pytest
 (`.github/workflows/validate.yml`, `.github/workflows/tests.yml`).
 
-Fixturen `tests/fixtures/norlys_november_2026.json` er **testdata**. Den må ikke importeres som
-rigtige kontoposter.
+The fixture `tests/fixtures/norlys_november_2026.json` is **test data**. It must not be
+imported as real account records.
 
-## Licens
+## Licence
 
-MIT – se [LICENSE](LICENSE). Norlys og Monta er varemærker tilhørende deres respektive ejere.
-Projektet er ikke tilknyttet nogen af dem.
+MIT – see [LICENSE](LICENSE). Norlys and Monta are trademarks of their respective owners. The
+project is not affiliated with either of them.

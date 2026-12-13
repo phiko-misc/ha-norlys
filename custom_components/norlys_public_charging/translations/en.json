@@ -82,10 +82,10 @@
   "options": {
     "step": {
       "init": {
-        "title": "Norlys Opladning settings",
+        "title": "Norlys Charging settings",
         "menu_options": {
           "terms": "Subscription terms from a month",
-          "surcharge": "Energy surcharge (energitillæg) for a month",
+          "surcharge": "Energy surcharge for a month",
           "month_extras": "Fees and invoice for a month",
           "sync": "Synchronisation"
         }
@@ -255,10 +255,10 @@
       "message": "The local archive could not be opened ({error})."
     },
     "entry_not_found": {
-      "message": "Unknown Norlys Opladning entry."
+      "message": "Unknown Norlys Charging entry."
     },
     "entry_not_loaded": {
-      "message": "The Norlys Opladning entry is not loaded."
+      "message": "The Norlys Charging entry is not loaded."
     },
     "rate_limited": {
       "message": "Monta asked for a pause (too many requests). Setup is retried automatically."
@@ -285,7 +285,7 @@
       "fields": {
         "config_entry_id": {
           "name": "Entry",
-          "description": "The Norlys Opladning entry."
+          "description": "The Norlys Charging entry."
         }
       }
     }

@@ -1,4 +1,4 @@
-"""Services of Norlys Opladning (registered once in async_setup)."""
+"""Services of Norlys Charging (registered once in async_setup)."""
 
 from __future__ import annotations
 

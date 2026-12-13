@@ -9,8 +9,8 @@ algorithm. The rules implemented here are:
   (ties broken by the Monta charge id).
 * A session that crosses the package limit is split proportionally by energy;
   the part above the package is priced at the same share of the session's
-  recorded Monta ``price`` ("registreret ladepris").
-* Energy surcharge (energitillæg) = used package kWh x the month's rate.
+  recorded Monta ``price``.
+* Energy surcharge = used package kWh x the month's rate.
 * Extra cost = calculated overage price + energy surcharge (+ separately
   stated fees). Total estimate = subscription + extra cost.
 
@@ -623,7 +623,7 @@ def _apply_extras(result: MonthResult, extras: Mapping[str, MonthExtras] | None)
         fees = result.terms.monthly_fees_dkk
     if info is not None and info.fees_dkk is not None:
         fees = (fees or ZERO) + info.fees_dkk
-    # Fees are only included when separately stated; otherwise None ("før gebyrer").
+    # Fees are only included when separately stated; otherwise None ("before fees").
     result.fees_dkk = round_money(fees) if fees is not None else None
     if info is None:
         return

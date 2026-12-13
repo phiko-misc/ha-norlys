@@ -1,4 +1,4 @@
-"""Norlys Opladning – unofficial Home Assistant integration.
+"""Norlys Charging – unofficial Home Assistant integration.
 
 Reads public charging sessions from the documented Monta Public API
 (``GET /charges``), keeps a local SQLite archive and calculates a budget
@@ -257,7 +257,7 @@ def _seed_terms(archive: Archive, initial: dict[str, Any]) -> None:
         subscription_dkk=subscription,
         eligibility_confirmed=bool(initial.get(CONF_ELIGIBILITY_CONFIRMED)),
         now=dt_util.utcnow(),
-        note="Oprettet ved opsætning",
+        note="Created during setup",
     )
 
 

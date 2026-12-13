@@ -1,4 +1,4 @@
-"""Config, reauth, reconfigure and options flows for Norlys Opladning."""
+"""Config, reauth, reconfigure and options flows for Norlys Charging."""
 
 from __future__ import annotations
 
@@ -411,7 +411,7 @@ class NorlysConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 def _fmt(value: Decimal | None) -> str:
-    return "–" if value is None else format(value, "f").replace(".", ",")
+    return "–" if value is None else format(value, "f")
 
 
 class NorlysOptionsFlow(OptionsFlow):
@@ -466,8 +466,8 @@ class NorlysOptionsFlow(OptionsFlow):
         terms = await self.hass.async_add_executor_job(runtime.archive.list_terms)
         periods = "\n".join(
             f"- {t.plan_name}: {t.valid_from} → {t.valid_to or '…'}, "
-            f"{_fmt(t.included_kwh)} kWh, {_fmt(t.subscription_dkk)} kr."
-            + ("" if t.eligibility_confirmed else " (ikke bekræftet / not confirmed)")
+            f"{_fmt(t.included_kwh)} kWh, {_fmt(t.subscription_dkk)} DKK"
+            + ("" if t.eligibility_confirmed else " (not confirmed)")
             for t in terms
         ) or "–"
         suggested: dict[str, Any] = {}
@@ -525,7 +525,7 @@ class NorlysOptionsFlow(OptionsFlow):
                 return self._finish()
         surcharges = await self.hass.async_add_executor_job(runtime.archive.list_surcharges)
         known = "\n".join(
-            f"- {item.month}: {_fmt(item.rate_dkk_per_kwh)} kr./kWh ({item.status})"
+            f"- {item.month}: {_fmt(item.rate_dkk_per_kwh)} DKK/kWh ({item.status})"
             for item in sorted(surcharges.values(), key=lambda s: s.month)[-12:]
         ) or "–"
         schema = vol.Schema(
@@ -599,8 +599,8 @@ class NorlysOptionsFlow(OptionsFlow):
                 return self._finish()
         extras = await self.hass.async_add_executor_job(runtime.archive.list_month_extras)
         known = "\n".join(
-            f"- {item.month}: gebyrer/fees {_fmt(item.fees_dkk)} kr., "
-            f"faktura/invoice {_fmt(item.invoiced_dkk)} kr."
+            f"- {item.month}: fees {_fmt(item.fees_dkk)} DKK, "
+            f"invoice {_fmt(item.invoiced_dkk)} DKK"
             + (" ✔" if item.invoice_confirmed else "")
             for item in sorted(extras.values(), key=lambda s: s.month)[-12:]
         ) or "–"

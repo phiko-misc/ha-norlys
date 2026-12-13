@@ -1,4 +1,4 @@
-"""Base entity for Norlys Opladning."""
+"""Base entity for Norlys Charging."""
 
 from __future__ import annotations
 
@@ -24,6 +24,6 @@ class NorlysEntity(CoordinatorEntity[NorlysCoordinator]):
             identifiers={(DOMAIN, str(account_key))},
             name=NAME,
             manufacturer=MANUFACTURER,
-            model="Offentlig opladning (Monta Public API)",
+            model="Public charging (Monta Public API)",
             entry_type=DeviceEntryType.SERVICE,
         )

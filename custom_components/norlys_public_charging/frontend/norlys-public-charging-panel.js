@@ -1,5 +1,5 @@
 /*
- * Norlys Opladning – history panel (unofficial integration).
+ * Norlys Charging – history panel (unofficial integration).
  *
  * Plain web component without third-party dependencies. All data comes from
  * the integration's authenticated, admin-only WebSocket commands; responses
@@ -10,251 +10,126 @@
 const DOMAIN = "norlys_public_charging";
 
 const STRINGS = {
-  da: {
-    title: "Norlys Opladning",
-    unofficial: "Uofficiel integration · data fra Monta Public API · budgetskøn, ikke en faktura",
-    account: "Konto",
-    loading: "Indlæser …",
-    error: "Fejl",
-    retry: "Prøv igen",
-    no_entries: "Ingen Norlys Opladning-integration er indlæst.",
-    current_month: "Denne måned",
-    month: "Måned",
-    months: "Måneder",
-    sessions: "Ladninger",
-    energy: "Energi",
-    recorded_price: "Registreret pris",
-    package: "Pakke",
-    used: "brugt",
-    remaining: "tilbage",
-    overage: "Overforbrug",
-    overage_price: "Beregnet pris for overforbrug",
-    surcharge: "Energitillæg",
-    surcharge_rate: "sats",
-    subscription: "Abonnement",
-    fees: "Gebyrer",
-    fees_none: "ikke angivet",
-    not_covered: "Ikke omfattet af pakken",
-    extra_cost: "Merudgift (skøn)",
-    total: "I alt (skøn)",
-    invoiced: "Faktureret",
-    invoice_confirmed: "afstemt",
-    invoice_unconfirmed: "ikke afstemt",
-    status: "Status",
-    issues: "Bemærkninger",
-    unknown: "ukendt",
-    sync: "Synkronisering",
-    last_success: "Seneste vellykkede synkronisering",
-    stale: "Data er forældede",
-    fresh: "Data er aktuelle",
-    import: "Historikimport",
-    full_check: "Fuld kontrol",
-    request_full_check: "Anmod om fuld kontrol",
-    full_check_requested: "Fuld kontrol er anmodet og kører i baggrunden.",
-    full_check_already_running: "En fuld kontrol kører allerede og dækker anmodningen.",
-    full_check_running: "Fuld kontrol i gang: {remaining} af {total} måneder tilbage",
-    full_check_failed: "Seneste fulde kontrol kunne ikke læse {months} konsistent. Ny kontrol: {date}.",
-    import_skipped: "Importen kunne ikke læse {months} konsistent; måneden prøves igen senere.",
-    unplaced:
-      "{count} ladning(er) i arkivet har intet brugbart tidspunkt eller et tidspunkt efter denne måned og indgår ikke i nogen måned.",
-    export_csv: "Eksportér CSV",
-    export_excel: "CSV til dansk Excel",
-    export_all: "Hele historikken",
-    previous: "Forrige",
-    next: "Næste",
-    page: "Side {page} af {pages}",
-    newer: "Nyere",
-    older: "Ældre",
-    stopped: "Stoppet",
-    duration: "Varighed",
-    price: "Pris",
-    allocation: "Fordeling",
-    calc_overage: "Beregnet merpris",
-    state: "Tilstand",
-    coverage: "Pakkedækning",
-    coverage_auto: "Automatisk",
-    coverage_yes: "Omfattet",
-    coverage_no: "Ikke omfattet",
-    coverage_note_prompt: "Valgfri note (fx tredjepartslader):",
-    revisions: "rettet {n}×",
-    missing: "ikke længere i API",
-    no_sessions: "Ingen ladninger i denne måned.",
-    back: "Tilbage til oversigten",
-    plan: "Abonnementstype",
-    with_energy: "med energi",
-    with_zero: "med 0 kWh",
-    unknown_energy: "ukendt energi",
-    eligibility_missing: "Dækning ikke bekræftet",
-    crossed_at: "Pakken opbrugt",
-    settings_hint: "Vilkår, energitillæg, gebyrer og faktura ændres under Indstillinger → Enheder og tjenester → Norlys Opladning → Konfigurér.",
-    active: "Aktive ladninger",
-    statuses: {
-      ok: "Fuldstændig",
-      provisional: "Foreløbig",
-      undetermined: "Ubestemt",
-      not_configured: "Ikke konfigureret",
-    },
-    import_states: { pending: "Afventer", running: "I gang", complete: "Færdig" },
-    rate_status: { published: "Offentliggjort", budget: "Budgetskøn" },
-    alloc: {
-      included: "Pakke",
-      split: "Delt",
-      overage: "Overforbrug",
-      zero_energy: "0 kWh",
-      undetermined: "Ubestemt",
-      no_terms: "Ingen vilkår",
-      not_covered: "Ikke omfattet",
-    },
-    issue: {
-      no_terms: "Ingen abonnementsvilkår for måneden.",
-      eligibility_not_confirmed: "Det er ikke bekræftet, at ladningerne er omfattet af abonnementet.",
-      surcharge_missing: "Energitillæg for måneden mangler; merudgiften kan ikke beregnes.",
-      surcharge_budget: "Energitillægget er et budgetskøn.",
-      unknown_energy: "Mindst én ladning mangler energi (kWh).",
-      missing_price: "Mindst én ladning mangler pris.",
-      missing_currency: "Mindst én ladning mangler valuta.",
-      non_dkk_currency: "Mindst én ladning er ikke i DKK.",
-      missing_stop_time: "Mindst én ladning mangler stoptidspunkt.",
-      session_not_final: "Mindst én ladning er ikke afsluttet endnu.",
-      price_without_energy: "Pris uden energi på mindst én ladning.",
-      negative_value: "Negativ værdi i data.",
-      sync_incomplete: "Måneden er ikke fuldt synkroniseret endnu.",
-      open_sessions_pending: "Ældre, uafsluttede ladninger tjekkes stadig.",
-      missing_from_api: "Mindst én ladning returneres ikke længere af API'et (bevaret lokalt).",
-      unreadable_items:
-        "Monta har leveret mindst én ladning uden brugbart id, som kan høre til denne måned; den kan ikke gemmes og indgår ikke i tallene.",
-    },
-    errors: {
-      timeout: "tidsudløb",
-      connection: "netværksfejl",
-      rate_limited: "Montas grænse for forespørgsler",
-      auth: "login afvist",
-      api: "API-fejl",
-      inconsistent_pages: "inkonsistente sider",
-    },
+  title: "Norlys Charging",
+  unofficial: "Unofficial integration · data from the Monta Public API · budget estimate, not an invoice",
+  account: "Account",
+  loading: "Loading …",
+  error: "Error",
+  retry: "Retry",
+  no_entries: "No Norlys Charging entry is loaded.",
+  current_month: "This month",
+  month: "Month",
+  months: "Months",
+  sessions: "Sessions",
+  energy: "Energy",
+  recorded_price: "Recorded price",
+  package: "Package",
+  used: "used",
+  remaining: "left",
+  overage: "Overage",
+  overage_price: "Calculated overage price",
+  surcharge: "Energy surcharge",
+  surcharge_rate: "rate",
+  subscription: "Subscription",
+  fees: "Fees",
+  fees_none: "not stated",
+  not_covered: "Not covered by the package",
+  extra_cost: "Extra cost (estimate)",
+  total: "Total (estimate)",
+  invoiced: "Invoiced",
+  invoice_confirmed: "reconciled",
+  invoice_unconfirmed: "not reconciled",
+  status: "Status",
+  issues: "Notes",
+  unknown: "unknown",
+  sync: "Synchronisation",
+  last_success: "Last successful sync",
+  stale: "Data is stale",
+  fresh: "Data is current",
+  import: "History import",
+  full_check: "Full check",
+  request_full_check: "Request full check",
+  full_check_requested: "A full check was requested and runs in the background.",
+  full_check_already_running: "A full check is already running and covers this request.",
+  full_check_running: "Full check running: {remaining} of {total} months left",
+  full_check_failed: "The last full check could not read {months} consistently. Next check: {date}.",
+  import_skipped: "The import could not read {months} consistently; the month is retried later.",
+  unplaced:
+    "{count} charge(s) in the archive have no usable time or a time after this month and are not part of any month.",
+  export_csv: "Export CSV",
+  export_excel: "CSV for Danish Excel",
+  export_all: "Whole history",
+  previous: "Previous",
+  next: "Next",
+  page: "Page {page} of {pages}",
+  newer: "Newer",
+  older: "Older",
+  stopped: "Stopped",
+  duration: "Duration",
+  price: "Price",
+  allocation: "Allocation",
+  calc_overage: "Calculated overage",
+  state: "State",
+  coverage: "Package coverage",
+  coverage_auto: "Automatic",
+  coverage_yes: "Covered",
+  coverage_no: "Not covered",
+  coverage_note_prompt: "Optional note (e.g. third-party charger):",
+  revisions: "corrected {n}×",
+  missing: "no longer in API",
+  no_sessions: "No sessions in this month.",
+  back: "Back to overview",
+  plan: "Plan",
+  with_energy: "with energy",
+  with_zero: "with 0 kWh",
+  unknown_energy: "unknown energy",
+  eligibility_missing: "Coverage not confirmed",
+  crossed_at: "Package used up",
+  settings_hint: "Terms, energy surcharge, fees and invoice are changed under Settings → Devices & services → Norlys Charging → Configure.",
+  active: "Active sessions",
+  statuses: {
+    ok: "Complete",
+    provisional: "Provisional",
+    undetermined: "Undetermined",
+    not_configured: "Not configured",
   },
-  en: {
-    title: "Norlys Opladning",
-    unofficial: "Unofficial integration · data from the Monta Public API · budget estimate, not an invoice",
-    account: "Account",
-    loading: "Loading …",
-    error: "Error",
-    retry: "Retry",
-    no_entries: "No Norlys Opladning entry is loaded.",
-    current_month: "This month",
-    month: "Month",
-    months: "Months",
-    sessions: "Sessions",
-    energy: "Energy",
-    recorded_price: "Recorded price",
-    package: "Package",
-    used: "used",
-    remaining: "left",
+  import_states: { pending: "Pending", running: "Running", complete: "Complete" },
+  rate_status: { published: "Published", budget: "Budget estimate" },
+  alloc: {
+    included: "Package",
+    split: "Split",
     overage: "Overage",
-    overage_price: "Calculated overage price",
-    surcharge: "Energy surcharge",
-    surcharge_rate: "rate",
-    subscription: "Subscription",
-    fees: "Fees",
-    fees_none: "not stated",
-    not_covered: "Not covered by the package",
-    extra_cost: "Extra cost (estimate)",
-    total: "Total (estimate)",
-    invoiced: "Invoiced",
-    invoice_confirmed: "reconciled",
-    invoice_unconfirmed: "not reconciled",
-    status: "Status",
-    issues: "Notes",
-    unknown: "unknown",
-    sync: "Synchronisation",
-    last_success: "Last successful sync",
-    stale: "Data is stale",
-    fresh: "Data is current",
-    import: "History import",
-    full_check: "Full check",
-    request_full_check: "Request full check",
-    full_check_requested: "A full check was requested and runs in the background.",
-    full_check_already_running: "A full check is already running and covers this request.",
-    full_check_running: "Full check running: {remaining} of {total} months left",
-    full_check_failed: "The last full check could not read {months} consistently. Next check: {date}.",
-    import_skipped: "The import could not read {months} consistently; the month is retried later.",
-    unplaced:
-      "{count} charge(s) in the archive have no usable time or a time after this month and are not part of any month.",
-    export_csv: "Export CSV",
-    export_excel: "CSV for Danish Excel",
-    export_all: "Whole history",
-    previous: "Previous",
-    next: "Next",
-    page: "Page {page} of {pages}",
-    newer: "Newer",
-    older: "Older",
-    stopped: "Stopped",
-    duration: "Duration",
-    price: "Price",
-    allocation: "Allocation",
-    calc_overage: "Calculated overage",
-    state: "State",
-    coverage: "Package coverage",
-    coverage_auto: "Automatic",
-    coverage_yes: "Covered",
-    coverage_no: "Not covered",
-    coverage_note_prompt: "Optional note (e.g. third-party charger):",
-    revisions: "corrected {n}×",
-    missing: "no longer in API",
-    no_sessions: "No sessions in this month.",
-    back: "Back to overview",
-    plan: "Plan",
-    with_energy: "with energy",
-    with_zero: "with 0 kWh",
-    unknown_energy: "unknown energy",
-    eligibility_missing: "Coverage not confirmed",
-    crossed_at: "Package used up",
-    settings_hint: "Terms, energy surcharge, fees and invoice are changed under Settings → Devices & services → Norlys Opladning → Configure.",
-    active: "Active sessions",
-    statuses: {
-      ok: "Complete",
-      provisional: "Provisional",
-      undetermined: "Undetermined",
-      not_configured: "Not configured",
-    },
-    import_states: { pending: "Pending", running: "Running", complete: "Complete" },
-    rate_status: { published: "Published", budget: "Budget estimate" },
-    alloc: {
-      included: "Package",
-      split: "Split",
-      overage: "Overage",
-      zero_energy: "0 kWh",
-      undetermined: "Undetermined",
-      no_terms: "No terms",
-      not_covered: "Not covered",
-    },
-    issue: {
-      no_terms: "No subscription terms for this month.",
-      eligibility_not_confirmed: "It is not confirmed that the sessions are covered by the subscription.",
-      surcharge_missing: "The month's energy surcharge is missing; the extra cost cannot be calculated.",
-      surcharge_budget: "The energy surcharge is a budget estimate.",
-      unknown_energy: "At least one session has no energy (kWh).",
-      missing_price: "At least one session has no price.",
-      missing_currency: "At least one session has no currency.",
-      non_dkk_currency: "At least one session is not in DKK.",
-      missing_stop_time: "At least one session has no stop time.",
-      session_not_final: "At least one session is not finished yet.",
-      price_without_energy: "Price without energy on at least one session.",
-      negative_value: "Negative value in the data.",
-      sync_incomplete: "The month is not fully synchronised yet.",
-      open_sessions_pending: "Older unfinished sessions are still being checked.",
-      missing_from_api: "At least one session is no longer returned by the API (kept locally).",
-      unreadable_items:
-        "Monta returned at least one charge without a usable id that may belong to this month; it cannot be stored and is not included in the figures.",
-    },
-    errors: {
-      timeout: "timeout",
-      connection: "network error",
-      rate_limited: "Monta request limit",
-      auth: "login rejected",
-      api: "API error",
-      inconsistent_pages: "inconsistent pages",
-    },
+    zero_energy: "0 kWh",
+    undetermined: "Undetermined",
+    no_terms: "No terms",
+    not_covered: "Not covered",
+  },
+  issue: {
+    no_terms: "No subscription terms for this month.",
+    eligibility_not_confirmed: "It is not confirmed that the sessions are covered by the subscription.",
+    surcharge_missing: "The month's energy surcharge is missing; the extra cost cannot be calculated.",
+    surcharge_budget: "The energy surcharge is a budget estimate.",
+    unknown_energy: "At least one session has no energy (kWh).",
+    missing_price: "At least one session has no price.",
+    missing_currency: "At least one session has no currency.",
+    non_dkk_currency: "At least one session is not in DKK.",
+    missing_stop_time: "At least one session has no stop time.",
+    session_not_final: "At least one session is not finished yet.",
+    price_without_energy: "Price without energy on at least one session.",
+    negative_value: "Negative value in the data.",
+    sync_incomplete: "The month is not fully synchronised yet.",
+    open_sessions_pending: "Older unfinished sessions are still being checked.",
+    missing_from_api: "At least one session is no longer returned by the API (kept locally).",
+    unreadable_items:
+      "Monta returned at least one charge without a usable id that may belong to this month; it cannot be stored and is not included in the figures.",
+  },
+  errors: {
+    timeout: "timeout",
+    connection: "network error",
+    rate_limited: "Monta request limit",
+    auth: "login rejected",
+    api: "API error",
+    inconsistent_pages: "inconsistent pages",
   },
 };
 
@@ -321,14 +196,9 @@ class NorlysPublicChargingPanel extends HTMLElement {
 
   // -- helpers -----------------------------------------------------------------
 
-  get _lang() {
-    const language = (this._hass && this._hass.language) || "en";
-    return language.toLowerCase().startsWith("da") ? "da" : "en";
-  }
-
   _t(key, params) {
     const parts = key.split(".");
-    let value = STRINGS[this._lang];
+    let value = STRINGS;
     for (const part of parts) {
       value = value ? value[part] : undefined;
     }
@@ -342,7 +212,10 @@ class NorlysPublicChargingPanel extends HTMLElement {
   }
 
   get _locale() {
-    return this._lang === "da" ? "da-DK" : this._hass?.locale?.language || "en";
+    // The panel is English only: dates and month names use an English
+    // locale even when Home Assistant itself runs in another language.
+    const language = this._hass?.locale?.language || "";
+    return language.toLowerCase().startsWith("en") ? language : "en-GB";
   }
 
   get _timeZone() {
@@ -374,7 +247,7 @@ class NorlysPublicChargingPanel extends HTMLElement {
   }
 
   _dkk(value) {
-    return value === null || value === undefined ? this._num(null) : `${this._num(value, 2)} kr.`;
+    return value === null || value === undefined ? this._num(null) : `${this._num(value, 2)} DKK`;
   }
 
   _date(iso, withTime = true) {
@@ -407,7 +280,7 @@ class NorlysPublicChargingPanel extends HTMLElement {
     }
     const minutes = Math.round(seconds / 60);
     const hours = Math.floor(minutes / 60);
-    return hours ? `${hours} t ${minutes % 60} min` : `${minutes} min`;
+    return hours ? `${hours} h ${minutes % 60} min` : `${minutes} min`;
   }
 
   async _ws(message) {
@@ -642,7 +515,7 @@ class NorlysPublicChargingPanel extends HTMLElement {
         ? `${this._dkk(m.surcharge_dkk)} <span class="muted">(${esc(this._t("surcharge_rate"))} ${this._num(
             m.surcharge_rate,
             2
-          )} kr./kWh, ${esc(this._t(`rate_status.${m.surcharge_status}`))})</span>`
+          )} DKK/kWh, ${esc(this._t(`rate_status.${m.surcharge_status}`))})</span>`
         : this._dkk(null);
     const invoiced =
       m.invoiced_dkk !== null

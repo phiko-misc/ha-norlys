@@ -1,6 +1,6 @@
 {
   "domain": "norlys_public_charging",
-  "name": "Norlys Opladning",
+  "name": "Norlys Charging",
   "after_dependencies": ["backup", "recorder"],
   "categories": ["energy.ev_charging"],
   "codeowners": ["@phiko-misc"],

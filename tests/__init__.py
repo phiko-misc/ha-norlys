@@ -1,1 +1,1 @@
-"""Tests for the Norlys Opladning integration."""
+"""Tests for the Norlys Charging integration."""
