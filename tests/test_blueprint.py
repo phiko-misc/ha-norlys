@@ -5,19 +5,26 @@ from __future__ import annotations
 from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components import automation
 from homeassistant.components.blueprint import models
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import CoreState, HomeAssistant, State
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.template import Template
 from homeassistant.setup import async_setup_component
 from homeassistant.util import yaml as yaml_util
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry, mock_restore_cache
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    MockModule,
+    mock_integration,
+    mock_platform,
+    mock_restore_cache,
+)
+import voluptuous as vol
 
 from .common import entity_id, setup_entry, wait_for_import
 from .fake_monta import FakeMonta
@@ -32,7 +39,16 @@ BLUEPRINT = (
 PATH = "norlys_public_charging/package_usage.yaml"
 SENSOR = "sensor.package_kwh_remaining"
 AUTOMATION = "automation.package"
-NOTIFY = "homeassistant.components.mobile_app.device_action.async_call_action_from_config"
+# The fields of the mobile app's notify action. The real integration needs
+# packages that are not part of the test requirements.
+NOTIFY_SCHEMA = cv.DEVICE_ACTION_BASE_SCHEMA.extend(
+    {
+        vol.Required("type"): "notify",
+        vol.Required("message"): cv.template,
+        vol.Optional("title"): cv.template,
+        vol.Optional("data"): cv.template_complex,
+    }
+)
 
 
 def _phone(hass: HomeAssistant) -> str:
@@ -74,10 +90,17 @@ def sent(hass: HomeAssistant) -> Iterator[list[tuple[str, str]]]:
             schema=automation.config.AUTOMATION_BLUEPRINT_SCHEMA,
         )
 
-    with (
-        patch.object(models.DomainBlueprints, "_load_blueprint", load_blueprint),
-        patch(NOTIFY, side_effect=notify),
-    ):
+    mock_integration(hass, MockModule("mobile_app"))
+    mock_platform(
+        hass,
+        "mobile_app.device_action",
+        Mock(
+            spec_set=["ACTION_SCHEMA", "async_call_action_from_config"],
+            ACTION_SCHEMA=NOTIFY_SCHEMA,
+            async_call_action_from_config=notify,
+        ),
+    )
+    with patch.object(models.DomainBlueprints, "_load_blueprint", load_blueprint):
         yield messages
 
 
