@@ -514,6 +514,8 @@ logger:
 
 ## Development and tests
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report bugs and contribute changes.
+
 ```bash
 python3.14 -m venv .venv && . .venv/bin/activate
 pip install --require-hashes -r requirements_test.lock
@@ -521,12 +523,13 @@ pytest
 ```
 
 The dependencies are installed from lock files with hashes (`requirements_test.lock`,
-`requirements_tools.lock`). After changing `requirements_test.txt` or `requirements_tools.txt`,
-regenerate them with [uv](https://docs.astral.sh/uv/):
+`requirements_tools.lock`, `requirements_fuzz.lock`). After changing one of the matching `.txt`
+files, regenerate them with [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uv pip compile requirements_test.txt --universal --python-version 3.14.2 --generate-hashes -o requirements_test.lock
 uv pip compile requirements_tools.txt --universal --python-version 3.14.2 --generate-hashes -o requirements_tools.lock
+uv pip compile requirements_fuzz.txt --universal --python-version 3.14.2 --generate-hashes -o requirements_fuzz.lock
 ```
 
 The tests run without network access against a fake Monta server that implements the

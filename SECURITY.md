@@ -26,6 +26,8 @@ Only the latest release is supported.
 - Every job records its outgoing network connections (StepSecurity Harden-Runner, audit
   mode), and OpenSSF Scorecard rates the repository's practices weekly.
 - CI installs its Python packages only from lock files with hashes.
+- The parser of Norlys's web page, the only website content the integration reads, is fuzzed
+  with Atheris on every pull request and longer once a week (`fuzz/`).
 
 ## Verifying a release
 

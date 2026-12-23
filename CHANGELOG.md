@@ -3,6 +3,17 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- The parser of Norlys's energy surcharge page is fuzzed with Atheris in CI.
+
+### Fixed
+
+- Extremely deeply nested data in Norlys's page no longer causes an unexpected error in the
+  import; the data is ignored like other unreadable data.
+
 ## [0.2.0] – 2026-12-13
 
 ### Added
