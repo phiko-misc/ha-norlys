@@ -108,6 +108,24 @@ calculated yet shows as *Unknown*, never as 0.
 
 ![The device with its sensors](images/guide/11-device.png)
 
+### Get a message when the package is used
+
+You can get a message on your phone when most of the month's package kWh are used, and again
+when they are all used and you start paying extra.
+
+1. Click the button and then **Preview** and **Import blueprint**:
+
+   [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fphiko-misc%2Fha-norlys%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fnorlys_public_charging%2Fpackage_usage.yaml)
+2. Under **Settings → Automations & scenes → Blueprints**, click **Norlys Charging - package
+   usage**.
+3. Choose the sensor **Package kWh remaining**, the limit (e.g. **80 %**) and your phone. The
+   phone needs the Home Assistant app.
+4. Click **Save** and give the automation a name, e.g. *Charging package 80 %*.
+5. Repeat steps 2–4 with the limit **100 %** for a message when the package is used up.
+
+Each automation sends at most one message a month. The message comes when Monta has registered
+the charge, so it can arrive a while after you have finished charging.
+
 ### The history panel
 
 **Norlys Charging** in the sidebar (administrators only) opens the panel. The overview shows
