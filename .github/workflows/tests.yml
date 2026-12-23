@@ -30,6 +30,8 @@ jobs:
           cache-dependency-path: requirements_test.lock
       - name: Install test dependencies
         run: pip install --require-hashes -r requirements_test.lock
+      - name: Type check
+        run: mypy
       - name: Run tests
         run: pytest -q
 
@@ -55,3 +57,8 @@ jobs:
           node-version: "22"
       - name: Panel JavaScript syntax
         run: node --check custom_components/norlys_public_charging/frontend/norlys-public-charging-panel.js
+      - name: Panel tests
+        working-directory: tests/panel
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test

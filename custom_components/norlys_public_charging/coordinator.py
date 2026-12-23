@@ -21,10 +21,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 import logging
 from typing import TYPE_CHECKING, Any
-from zoneinfo import ZoneInfo
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
@@ -77,7 +76,7 @@ class NorlysRuntime:
     engine: SyncEngine
     coordinator: NorlysCoordinator
     token_store: Store[dict[str, Any]]
-    tz: ZoneInfo
+    tz: tzinfo
     background_task: asyncio.Task[None] | None = None
     unsub_month_timer: Callable[[], None] | None = None
     surcharge_importer: SurchargeImporter | None = None
@@ -104,7 +103,7 @@ class NorlysCoordinator(DataUpdateCoordinator[NorlysData]):
         entry: NorlysConfigEntry,
         archive: Archive,
         engine: SyncEngine,
-        tz: ZoneInfo,
+        tz: tzinfo,
         *,
         limiter: RateLimiter,
         scan_interval: timedelta,

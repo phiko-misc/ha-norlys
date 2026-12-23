@@ -166,6 +166,7 @@ class NorlysPublicChargingPanel extends HTMLElement {
       notice: null,
     };
     this._started = false;
+    this._request = 0;
     this.shadowRoot.addEventListener("click", (ev) => this._onClick(ev));
     this.shadowRoot.addEventListener("change", (ev) => this._onChange(ev));
   }
@@ -288,6 +289,16 @@ class NorlysPublicChargingPanel extends HTMLElement {
     return this._hass.callWS({ ...message, entry_id: this._state.entryId });
   }
 
+  /**
+   * Start a view change. The returned function tells whether it is still the
+   * latest one: a slow answer must not replace what the user chose later.
+   */
+  _begin() {
+    this._request += 1;
+    const request = this._request;
+    return () => request === this._request;
+  }
+
   _setError(err) {
     this._state.error = (err && (err.message || err.code)) || String(err);
     this._state.loading = false;
@@ -306,11 +317,15 @@ class NorlysPublicChargingPanel extends HTMLElement {
   }
 
   async _loadEntries() {
+    const isLatest = this._begin();
     this._state.loading = true;
     this._state.error = null;
     this._render();
     try {
       const result = await this._hass.callWS({ type: `${DOMAIN}/entries` });
+      if (!isLatest()) {
+        return;
+      }
       const loaded = result.entries.filter((entry) => entry.loaded);
       this._state.entries = loaded;
       if (!loaded.length) {
@@ -323,13 +338,19 @@ class NorlysPublicChargingPanel extends HTMLElement {
       }
       await this._loadEntry();
     } catch (err) {
-      this._setError(err);
+      if (isLatest()) {
+        this._setError(err);
+      }
     }
   }
 
   async _loadEntry() {
+    const isLatest = this._begin();
     this._state.loading = true;
     this._state.error = null;
+    // Never show one account's figures under another account's name.
+    this._state.overview = null;
+    this._state.months = null;
     this._state.detail = null;
     this._state.detailMonth = null;
     this._state.monthsOffset = 0;
@@ -339,45 +360,64 @@ class NorlysPublicChargingPanel extends HTMLElement {
         this._ws({ type: `${DOMAIN}/overview` }),
         this._ws({ type: `${DOMAIN}/months`, offset: 0, limit: MONTHS_PAGE }),
       ]);
+      if (!isLatest()) {
+        return;
+      }
       this._state.overview = overview;
       this._state.months = months;
       this._state.loading = false;
       this._render();
     } catch (err) {
-      this._setError(err);
+      if (isLatest()) {
+        this._setError(err);
+      }
     }
   }
 
   async _loadMonths(offset) {
+    const isLatest = this._begin();
     this._state.loading = true;
     this._render();
     try {
-      this._state.months = await this._ws({ type: `${DOMAIN}/months`, offset, limit: MONTHS_PAGE });
+      const months = await this._ws({ type: `${DOMAIN}/months`, offset, limit: MONTHS_PAGE });
+      if (!isLatest()) {
+        return;
+      }
+      this._state.months = months;
       this._state.monthsOffset = offset;
       this._state.loading = false;
       this._render();
     } catch (err) {
-      this._setError(err);
+      if (isLatest()) {
+        this._setError(err);
+      }
     }
   }
 
   async _loadDetail(month, offset = 0) {
+    const isLatest = this._begin();
     this._state.loading = true;
     this._state.error = null;
     this._render();
     try {
-      this._state.detail = await this._ws({
+      const detail = await this._ws({
         type: `${DOMAIN}/sessions`,
         month,
         offset,
         limit: SESSIONS_PAGE,
       });
+      if (!isLatest()) {
+        return;
+      }
+      this._state.detail = detail;
       this._state.detailMonth = month;
       this._state.sessionsOffset = offset;
       this._state.loading = false;
       this._render();
     } catch (err) {
-      this._setError(err);
+      if (isLatest()) {
+        this._setError(err);
+      }
     }
   }
 
@@ -401,12 +441,16 @@ class NorlysPublicChargingPanel extends HTMLElement {
   }
 
   async _requestFullCheck() {
+    const { entryId } = this._state;
     try {
       const result = await this._ws({ type: `${DOMAIN}/request_full_check` });
       this._state.notice = this._t(
         result && result.accepted === false ? "full_check_already_running" : "full_check_requested"
       );
-      this._state.overview = await this._ws({ type: `${DOMAIN}/overview` });
+      const overview = await this._ws({ type: `${DOMAIN}/overview` });
+      if (entryId === this._state.entryId) {
+        this._state.overview = overview;
+      }
       this._render();
     } catch (err) {
       this._setError(err);
@@ -414,6 +458,8 @@ class NorlysPublicChargingPanel extends HTMLElement {
   }
 
   async _setCoverage(chargeId, value) {
+    const { entryId, monthsOffset } = this._state;
+    const request = this._request;
     const covered = value === "auto" ? null : value === "yes";
     let note = null;
     if (covered === false) {
@@ -427,9 +473,26 @@ class NorlysPublicChargingPanel extends HTMLElement {
         covered,
         note,
       });
-      const [overview] = await Promise.all([this._ws({ type: `${DOMAIN}/overview` })]);
+      if (entryId !== this._state.entryId) {
+        return;
+      }
+      // The change moves money in the month table and the current month too.
+      const [overview, months] = await Promise.all([
+        this._ws({ type: `${DOMAIN}/overview` }),
+        this._ws({ type: `${DOMAIN}/months`, offset: monthsOffset, limit: MONTHS_PAGE }),
+      ]);
+      if (entryId !== this._state.entryId) {
+        return;
+      }
       this._state.overview = overview;
-      await this._loadDetail(this._state.detailMonth, this._state.sessionsOffset);
+      if (monthsOffset === this._state.monthsOffset) {
+        this._state.months = months;
+      }
+      if (request === this._request) {
+        await this._loadDetail(this._state.detailMonth, this._state.sessionsOffset);
+      } else {
+        this._render(); // the user has moved on; do not pull them back
+      }
     } catch (err) {
       this._setError(err);
     }
@@ -451,6 +514,8 @@ class NorlysPublicChargingPanel extends HTMLElement {
         this._loadDetail(month, 0);
         break;
       case "back":
+        this._begin(); // drops a month that is still loading
+        this._state.loading = false;
         this._state.detail = null;
         this._state.detailMonth = null;
         this._render();

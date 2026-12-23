@@ -9,14 +9,13 @@ Monta.
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+from datetime import timedelta, tzinfo
 import hashlib
 import logging
 from pathlib import Path
 import sqlite3
 import time
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
@@ -383,7 +382,7 @@ async def _async_setup_with_archive(
     entry: NorlysConfigEntry,
     account_key: str,
     options: dict[str, Any],
-    tz: ZoneInfo,
+    tz: tzinfo,
     archive: Archive,
     client: MontaClient,
     limiter: RateLimiter,

@@ -2,3 +2,5 @@
 # Home Assistant version; the panel needs the frontend package at test time.
 pytest-homeassistant-custom-component==0.13.375
 home-assistant-frontend==20260930.5
+# The type check needs the installed Home Assistant for its types.
+mypy==2.5.0

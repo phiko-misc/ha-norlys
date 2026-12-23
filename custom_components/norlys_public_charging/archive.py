@@ -1079,7 +1079,7 @@ class Archive:
                 "WHERE charge_id = ?",
                 (_iso(now), charge_id),
             )
-            return cur.rowcount > 0
+            return bool(cur.rowcount > 0)
 
     @_writer
     def schedule_open_check(
@@ -1218,21 +1218,23 @@ class Archive:
     def open_charges_created_between(self, from_utc: datetime, to_utc: datetime) -> int:
         """Count not-final charges created in [from, to)."""
         assert self._conn is not None
-        return self._conn.execute(
+        row = self._conn.execute(
             "SELECT COUNT(*) FROM charges WHERE (state IS NULL OR state != ?) "
             "AND created_ts >= ? AND created_ts < ?",
             (FINAL_STATE, from_utc.timestamp(), to_utc.timestamp()),
-        ).fetchone()[0]
+        ).fetchone()
+        return int(row[0])
 
     @_reader
     def count_present_created_between(self, from_utc: datetime, to_utc: datetime) -> int:
         """Count charges (not flagged missing) with createdAt in [from, to]."""
         assert self._conn is not None
-        return self._conn.execute(
+        row = self._conn.execute(
             "SELECT COUNT(*) FROM charges WHERE created_ts >= ? AND created_ts <= ? "
             "AND missing_since IS NULL",
             (from_utc.timestamp(), to_utc.timestamp()),
-        ).fetchone()[0]
+        ).fetchone()
+        return int(row[0])
 
     @_reader
     def stopped_span(
@@ -1505,9 +1507,10 @@ class Archive:
     def staged_count(self, job_id: int) -> int:
         """Number of staged items for a job."""
         assert self._conn is not None
-        return self._conn.execute(
+        row = self._conn.execute(
             "SELECT COUNT(*) FROM job_items WHERE job_id = ?", (job_id,)
-        ).fetchone()[0]
+        ).fetchone()
+        return int(row[0])
 
     @_writer
     def stage_page(
@@ -1699,7 +1702,7 @@ class Archive:
                 "AND (run_id IS NULL OR run_id IS NOT ?)",
                 (JOB_DONE, JOB_FAILED, _iso(older_than), keep_run_id),
             )
-            return cur.rowcount
+            return int(cur.rowcount)
 
     # -- billing settings ----------------------------------------------------------
 

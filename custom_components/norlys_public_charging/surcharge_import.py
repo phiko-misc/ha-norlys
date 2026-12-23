@@ -20,12 +20,11 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from decimal import Decimal
 import logging
 from typing import Any
 from urllib.parse import urlparse
-from zoneinfo import ZoneInfo
 
 from aiohttp import ClientError, ClientTimeout
 from homeassistant.core import HomeAssistant, callback
@@ -151,7 +150,7 @@ class SurchargeImporter:
         self,
         hass: HomeAssistant,
         archive: Archive,
-        tz: ZoneInfo,
+        tz: tzinfo,
         *,
         entry_id: str,
         entry_title: str,

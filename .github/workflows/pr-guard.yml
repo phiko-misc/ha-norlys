@@ -94,6 +94,8 @@ jobs:
               "requirements_tools.lock",
               "requirements_fuzz.txt",
               "requirements_fuzz.lock",
+              "tests/panel/package.json",
+              "tests/panel/package-lock.json",
               "LICENSE",
               "custom_components/norlys_public_charging/manifest.json",
           }
