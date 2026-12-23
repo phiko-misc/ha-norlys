@@ -1,0 +1,110 @@
+blueprint:
+  name: Norlys Charging - package usage
+  description: >-
+    Sends a notification when a chosen share of the month's package kWh is used,
+    at most once a month. Create one automation per limit, for example one at
+    80 % and one at 100 %.
+
+
+    If the usage is unknown, nothing is sent. The figures are a budget estimate
+    and arrive when Monta has registered the charge, so the message can be delayed.
+  domain: automation
+  author: phiko-misc
+  source_url: https://github.com/phiko-misc/ha-norlys/blob/main/blueprints/automation/norlys_public_charging/package_usage.yaml
+  homeassistant:
+    min_version: 2026.3.0
+  input:
+    package_remaining:
+      name: Package kWh remaining
+      description: >-
+        The sensor "Package kWh remaining" from Norlys Charging. The other sensors
+        do not work here.
+      selector:
+        entity:
+          filter:
+            - integration: norlys_public_charging
+              domain: sensor
+              device_class: energy
+    limit:
+      name: Limit
+      description: Notify when this share of the package is used. 100 % means the package is used up.
+      default: 80
+      selector:
+        number:
+          min: 5
+          max: 100
+          step: 5
+          unit_of_measurement: "%"
+    notify_device:
+      name: Phone to notify
+      description: A device with the official Home Assistant app.
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+    message_title:
+      name: Title
+      default: Norlys Charging
+      selector:
+        text:
+    message_text:
+      name: Message
+      description: >-
+        You can use used_percent, used_kwh, remaining_kwh and included_kwh in
+        double curly brackets, as in the default text.
+      default: >-
+        {{ used_percent }} % of this month's charging package is used
+        ({{ used_kwh }} of {{ included_kwh }} kWh).
+      selector:
+        text:
+          multiline: true
+    extra_actions:
+      name: Extra actions
+      description: Optional actions to run after the notification.
+      default: []
+      selector:
+        action:
+
+mode: single
+max_exceeded: silent
+
+triggers:
+  - trigger: state
+    entity_id: !input package_remaining
+  # Catches a limit that was passed before this automation was running.
+  - trigger: homeassistant
+    event: start
+
+variables:
+  sensor: !input package_remaining
+  limit: !input limit
+  remaining: "{{ states(sensor) | float(none) }}"
+  included: "{{ state_attr(sensor, 'included_kwh') | float(none) }}"
+
+conditions:
+  # Unknown values and a month without a package never lead to a message.
+  - condition: template
+    value_template: >-
+      {{ is_number(remaining) and is_number(included) and included > 0
+         and (included - remaining) / included * 100 >= limit }}
+  # At most once per calendar month, also after a restart or a correction.
+  - condition: template
+    value_template: >-
+      {{ this is not defined or this.attributes.get('last_triggered') is none
+         or as_timestamp(this.attributes.last_triggered) | timestamp_custom('%Y-%m')
+            != now().strftime('%Y-%m') }}
+
+actions:
+  - variables:
+      # Rounded down, so that 100 % is only shown when the package is used up.
+      used_percent: "{{ ((included - remaining) / included * 100) | round(0, 'floor') }}"
+      used_kwh: "{{ (included - remaining) | round(1) }}"
+      remaining_kwh: "{{ remaining | round(1) }}"
+      included_kwh: "{{ included | round(1) }}"
+  - domain: mobile_app
+    type: notify
+    device_id: !input notify_device
+    title: !input message_title
+    message: !input message_text
+  - choose: []
+    default: !input extra_actions

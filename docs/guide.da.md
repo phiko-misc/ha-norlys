@@ -109,6 +109,29 @@ kan beregnes, vises som *Unknown* (ukendt), aldrig som 0.
 
 ![Enheden med sensorer](images/guide/11-device.png)
 
+### Få besked, når pakken er ved at være brugt
+
+Du kan få en besked på telefonen, når det meste af månedens pakke-kWh er brugt, og igen når de
+alle er brugt, og du begynder at betale ekstra.
+
+1. Tryk på knappen, og derefter på **Forhåndsvis** og **Importér blueprint**:
+
+   [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fphiko-misc%2Fha-norlys%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fnorlys_public_charging%2Fpackage_usage.yaml)
+2. Gå til **Indstillinger → Automationer & scener → Blueprints**, og tryk på **Norlys Charging -
+   package usage**.
+3. Vælg sensoren **Package kWh remaining**, grænsen under **Limit** (f.eks. **80 %**) og din
+   telefon. Telefonen skal have Home Assistant-appen.
+4. Vil du have beskeden på dansk, så skriv f.eks. dette under **Message**:
+
+   ```text
+   {{ used_percent }} % af månedens ladepakke er brugt ({{ used_kwh }} af {{ included_kwh }} kWh).
+   ```
+5. Tryk **Gem**, og giv automationen et navn, f.eks. *Ladepakke 80 %*.
+6. Gentag trin 2–5 med grænsen **100 %** for at få besked, når pakken er brugt op.
+
+Hver automation sender højst én besked om måneden. Beskeden kommer, når Monta har registreret
+opladningen, så den kan komme et stykke tid efter, at du er færdig med at lade.
+
 ### Historikpanelet
 
 **Norlys Charging** i sidemenuen (kun for administratorer) åbner panelet. Oversigten viser
