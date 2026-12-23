@@ -124,10 +124,16 @@
   "dynamic_analysis_enable_assertions_justification": "The fuzz target checks its results with assertions: https://github.com/phiko-misc/ha-norlys/blob/main/fuzz/fuzz_norlys_page.py",
   "dynamic_analysis_fixed_status": "Met",
   "dynamic_analysis_fixed_justification": "The one problem found by fuzzing has been fixed and has a regression test.",
-  "know_secure_design_status": "?",
-  "know_common_errors_status": "?",
-  "report_responses_status": "?",
-  "enhancement_responses_status": "?",
-  "test_most_status": "?",
-  "warnings_strict_status": "?"
+  "know_secure_design_status": "Met",
+  "know_common_errors_status": "Met",
+  "report_responses_status": "Met",
+  "enhancement_responses_status": "Met",
+  "test_most_status": "Met",
+  "warnings_strict_status": "Unmet",
+  "know_secure_design_justification": "The maintainer is a trained programmer (Danish \"datatekniker med speciale i programmering\") and has completed a Secure by Design course.",
+  "know_common_errors_justification": "The maintainer knows the common vulnerability types for this kind of software (such as injection, XSS, missing access control, leaked secrets and CSV injection) and how to prevent them, from their education and work as a programmer.",
+  "report_responses_justification": "No bug reports have been received so far. The maintainer will acknowledge reports in GitHub Issues.",
+  "enhancement_responses_justification": "No enhancement requests have been received so far. The maintainer will respond to requests in GitHub Issues.",
+  "test_most_justification": "The test suite covers 93% of the Python code, measured with branch coverage. The JavaScript panel only has a syntax check.",
+  "warnings_strict_justification": "ruff runs with a selected set of rules, not all of them, and there is no type checker in CI."
 }
