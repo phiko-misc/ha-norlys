@@ -5,6 +5,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A blueprint that sends a message when a chosen share of the month's package kWh is used, with
+  instructions in the README and in both guides.
+
 ### Fixed
 
 - The history panel could show the wrong month, or one account's figures under another

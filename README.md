@@ -22,6 +22,7 @@ integrations.
 - [Setup in the UI](#setup-in-the-ui)
 - [Settings](#settings)
 - [Entities](#entities)
+- [Notification when the package is used](#notification-when-the-package-is-used)
 - [History panel and CSV export](#history-panel-and-csv-export)
 - [Long-term statistics](#long-term-statistics)
 - [Synchronisation and API usage](#synchronisation-and-api-usage)
@@ -242,6 +243,24 @@ zone, unless stated otherwise. Unknown values are shown as *unknown*, never as 0
 | Latest charge | Stop time of the latest charging session. |
 | Last successful sync, History import, Stale data | Diagnostics. |
 | Request full check button | Starts a full check of the archive. The service `norlys_public_charging.request_full_check` does the same. Both can only be used by administrators and automations. If a full check is already running, no new one is queued; the button and the service only write an INFO line to the log, while the panel shows *A full check is already running and covers this request.* If a user without administrator rights presses the button, the request is rejected, but Home Assistant has already updated the button's last-pressed time (this happens before the integration can reject it). |
+
+## Notification when the package is used
+
+A blueprint sends a message to your phone when a chosen share of the month's package kWh is
+used, e.g. at 80 % and at 100 %. HACS does not install blueprints, so import it once:
+
+[![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fphiko-misc%2Fha-norlys%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fnorlys_public_charging%2Fpackage_usage.yaml)
+
+- Create **one automation per limit** and choose the sensor *Package kWh remaining* and a phone
+  with the Home Assistant app.
+- Each automation sends at most one message per calendar month, also after a restart or a price
+  or energy correction. Running the automation by hand counts as that month's message.
+- Nothing is sent while the usage is unknown. If the limit was already passed when you create
+  the automation, the message comes at the next change of the sensor or restart.
+- The message comes when Monta has registered the charge and the integration has fetched it, so
+  it can arrive after the charge has ended.
+
+The [guide](docs/guide.md#get-a-message-when-the-package-is-used) shows it step by step.
 
 ## History panel and CSV export
 
@@ -558,6 +577,7 @@ documented endpoints. Among other things, they cover:
 - backups during startup and operation (including a backup that never finishes), a locked
   archive, a pause after 429 across reloads, and that Home Assistant's startup does not wait
   for the synchronisation
+- the package usage blueprint, run by Home Assistant's own automation engine
 - implausible timestamps, sessions without a month and charges without a usable id (ongoing
   synchronisation, an import that does not stop too early, billing before the creation month,
   daily re-reading and partial passes), migration of the archive schema (including
