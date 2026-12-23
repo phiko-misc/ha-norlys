@@ -1,5 +1,7 @@
 # Norlys Charging – unofficial Home Assistant integration
 
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18630/badge)](https://www.bestpractices.dev/projects/18630)
+
 > **Unofficial.** This integration is not developed, endorsed or supported by Norlys or
 > Monta. It reads your own charging sessions from the **documented Monta Public API** and
 > produces a **budget estimate**. The invoice from Norlys is always decisive.
