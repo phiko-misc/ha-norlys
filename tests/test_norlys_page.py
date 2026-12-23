@@ -202,3 +202,10 @@ def test_an_unrelated_card_is_ignored() -> None:
     )
     html = page().replace("<body>", "<body>" + other, 1)
     assert parse_page(html, current_month="2026-12").rates == _expected()
+
+
+def test_extremely_nested_card_data_is_ignored() -> None:
+    # Found by fuzzing: the JSON decoder gives up with RecursionError, not ValueError.
+    data = '{"energitillæg":' + "[" * 200_000
+    html = page(after=f"<section data-properties='{data}'></section>")
+    assert parse_page(html, current_month="2026-12").rates == _expected()

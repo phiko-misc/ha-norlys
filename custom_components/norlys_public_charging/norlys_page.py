@@ -95,7 +95,7 @@ class _PageParser(HTMLParser):
             if name == "data-properties" and value and "nergitill" in value:
                 try:
                     self.cards.append(json.loads(value))
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
         if tag == "table":
             if self._rows is not None:

@@ -1,0 +1,2 @@
+# Used by the fuzz job only.
+atheris==3.1.0
