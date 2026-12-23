@@ -2,8 +2,8 @@
 
 ## Reporting a vulnerability
 
-Please report security problems **privately** through GitHub:
-**Security → Report a vulnerability** on this repository. Do not open a public issue, and
+Please report security problems **privately** through GitHub's form:
+<https://github.com/phiko-misc/ha-norlys/security/advisories/new>. Do not open a public issue, and
 never include Client IDs, Client secrets, tokens, diagnostics with personal data or charging
 locations in a report.
 
@@ -45,4 +45,7 @@ The release also has `norlys_public_charging.zip.sha256` with the zip's checksum
   on *Require signed commits* in the ruleset for `main`.
 - Protect `main` (no force pushes or deletion, pull requests with the required checks) and
   `v*` tags (no updates or deletion) with rulesets.
+- Keep the Actions policy *Allow PR guard* (Settings → Actions → Policies), which allows the
+  `pull_request_target` event for `.github/workflows/pr-guard.yml` only. GitHub blocks that
+  event by default in public repositories, and without the policy the PR guard does not start.
 - Use two-factor authentication with a passkey or an authenticator app.
