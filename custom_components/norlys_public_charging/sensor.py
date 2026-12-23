@@ -75,6 +75,19 @@ def _month_attrs(data: NorlysData) -> dict[str, Any]:
     }
 
 
+def _surcharge_rate(data: NorlysData) -> Decimal | None:
+    surcharge = _cur(data).surcharge
+    return surcharge.rate_dkk_per_kwh if surcharge else None
+
+
+def _subscription_attrs(data: NorlysData) -> dict[str, Any]:
+    terms = _cur(data).terms
+    return {
+        "plan_name": terms.plan_name if terms else None,
+        "valid_from": terms.valid_from if terms else None,
+    }
+
+
 def _surcharge_attrs(data: NorlysData) -> dict[str, Any]:
     surcharge = _cur(data).surcharge
     return {
@@ -208,7 +221,7 @@ SENSORS: tuple[NorlysSensorDescription, ...] = (
         key="energy_surcharge_rate",
         native_unit_of_measurement=CURRENCY_PER_KWH,
         suggested_display_precision=2,
-        value_fn=lambda d: _cur(d).surcharge.rate_dkk_per_kwh if _cur(d).surcharge else None,
+        value_fn=_surcharge_rate,
         attrs_fn=_surcharge_attrs,
     ),
     NorlysSensorDescription(
@@ -217,10 +230,7 @@ SENSORS: tuple[NorlysSensorDescription, ...] = (
         native_unit_of_measurement=CURRENCY,
         suggested_display_precision=2,
         value_fn=lambda d: _cur(d).subscription_dkk,
-        attrs_fn=lambda d: {
-            "plan_name": _cur(d).terms.plan_name if _cur(d).terms else None,
-            "valid_from": _cur(d).terms.valid_from if _cur(d).terms else None,
-        },
+        attrs_fn=_subscription_attrs,
     ),
     NorlysSensorDescription(
         key="extra_cost",

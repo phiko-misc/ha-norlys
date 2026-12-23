@@ -21,7 +21,8 @@ What a change must meet:
 
 - **Tests:** new functionality and bug fixes come with automated tests. A test for a bug fix
   must fail without the fix.
-- **Style:** `ruff check .` reports nothing.
+- **Style:** `ruff check .` and the type check `mypy` report nothing.
+- **Panel:** `npm test` in `tests/panel` passes (see the README).
 - **Language:** the user interface, code and documentation are in English. The guide also has a
   Danish version (`docs/guide.da.md`); keep the two in step.
 - **Data:** only the documented Monta Public API is used. Missing information is never turned

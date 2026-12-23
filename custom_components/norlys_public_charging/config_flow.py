@@ -636,10 +636,10 @@ class NorlysOptionsFlow(OptionsFlow):
     ) -> ConfigFlowResult:
         """Polling, request budget and the energy surcharge import."""
         if user_input is not None:
-            options = dict(self.config_entry.options)
+            changed = dict(self.config_entry.options)
             for key, value in user_input.items():
-                options[key] = bool(value) if key == CONF_SURCHARGE_IMPORT else int(value)
-            return self.async_create_entry(data=options)
+                changed[key] = bool(value) if key == CONF_SURCHARGE_IMPORT else int(value)
+            return self.async_create_entry(data=changed)
         options = self.config_entry.options
 
         def number(low: int, high: int, unit: str) -> NumberSelector:

@@ -21,11 +21,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 import logging
 import math
 from typing import Any, TypeVar
-from zoneinfo import ZoneInfo
 
 from .api import (
     ChargesPage,
@@ -162,7 +161,7 @@ def unreadable_summary(payload: Any) -> Unreadable:
 
 
 def _unreadable_per_month(
-    items: Sequence[Unreadable], months: Sequence[str], tz: ZoneInfo
+    items: Sequence[Unreadable], months: Sequence[str], tz: tzinfo
 ) -> dict[str, UnreadableSummary]:
     """Summarise unreadable charges per creation month.
 
@@ -259,7 +258,7 @@ class SyncEngine:
         self,
         archive: Archive,
         client: MontaClient,
-        tz: ZoneInfo,
+        tz: tzinfo,
         run_blocking: RunBlocking,
         *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),

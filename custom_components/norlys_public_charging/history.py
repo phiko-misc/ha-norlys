@@ -8,12 +8,11 @@ receives the whole archive.
 from __future__ import annotations
 
 import csv
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import Decimal
 import io
 import re
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from .archive import Archive, StoredCharge
 from .billing import (
@@ -135,7 +134,7 @@ def serialize_session(
     }
 
 
-def available_months(archive: Archive, tz: ZoneInfo, now: datetime) -> list[str]:
+def available_months(archive: Archive, tz: tzinfo, now: datetime) -> list[str]:
     """All months from the oldest stored session to the current month (newest first).
 
     Sessions dated before 2000 (implausible timestamps) do not stretch the
@@ -154,7 +153,7 @@ def available_months(archive: Archive, tz: ZoneInfo, now: datetime) -> list[str]
 def list_months(
     archive: Archive,
     *,
-    tz: ZoneInfo,
+    tz: tzinfo,
     now: datetime,
     stale_after: timedelta,
     offset: int,
@@ -190,7 +189,7 @@ def month_detail(
     archive: Archive,
     month: str,
     *,
-    tz: ZoneInfo,
+    tz: tzinfo,
     now: datetime,
     stale_after: timedelta,
     offset: int,
@@ -282,7 +281,7 @@ def _number(value: Decimal | None, danish: bool, quantum: Decimal | None = None)
     return text.replace(".", ",") if danish else text
 
 
-def _local(value: datetime | None, tz: ZoneInfo) -> str:
+def _local(value: datetime | None, tz: tzinfo) -> str:
     if value is None:
         return ""
     try:
@@ -294,7 +293,7 @@ def _local(value: datetime | None, tz: ZoneInfo) -> str:
 def export_csv(
     archive: Archive,
     *,
-    tz: ZoneInfo,
+    tz: tzinfo,
     now: datetime,
     stale_after: timedelta,
     month: str | None,

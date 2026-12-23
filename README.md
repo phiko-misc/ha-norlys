@@ -522,6 +522,17 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report bugs and contribute cha
 python3.14 -m venv .venv && . .venv/bin/activate
 pip install --require-hashes -r requirements_test.lock
 pytest
+mypy
+```
+
+The history panel has its own tests, which need Node.js 22.22 or newer. They run the panel
+against answers recorded from the integration (`tests/panel/data.json`); `pytest` fails if the
+recording no longer matches:
+
+```bash
+cd tests/panel
+npm ci --ignore-scripts
+npm test
 ```
 
 The dependencies are installed from lock files with hashes (`requirements_test.lock`,
@@ -558,7 +569,7 @@ documented endpoints. Among other things, they cover:
   own rates kept and differences reported), retries and repair notices, at most one request a
   day across restarts, and turning the import off
 
-GitHub Actions runs HACS validation, hassfest and pytest
+GitHub Actions runs HACS validation, hassfest, the type check, pytest and the panel tests
 (`.github/workflows/validate.yml`, `.github/workflows/tests.yml`).
 
 The fixture `tests/fixtures/norlys_november_2026.json` is **test data**. It must not be

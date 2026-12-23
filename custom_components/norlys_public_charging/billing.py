@@ -22,11 +22,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, tzinfo
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 import re
 from typing import Final
-from zoneinfo import ZoneInfo
 
 from .const import RATE_STATUS_PUBLISHED
 
@@ -156,7 +155,7 @@ def add_months(month: str, delta: int) -> str:
     return month_key(index // 12, index % 12 + 1)
 
 
-def month_of(moment: datetime, tz: ZoneInfo) -> str:
+def month_of(moment: datetime, tz: tzinfo) -> str:
     """Return the local calendar month of an aware datetime."""
     if moment.tzinfo is None:
         raise ValueError("Naive datetime")
@@ -164,7 +163,7 @@ def month_of(moment: datetime, tz: ZoneInfo) -> str:
     return month_key(local.year, local.month)
 
 
-def month_bounds_utc(month: str, tz: ZoneInfo) -> tuple[datetime, datetime]:
+def month_bounds_utc(month: str, tz: tzinfo) -> tuple[datetime, datetime]:
     """Return [start, end) of a local calendar month as UTC datetimes.
 
     Local midnight on the 1st is unambiguous in Europe/Copenhagen (DST shifts
@@ -669,7 +668,7 @@ def _status(result: MonthResult) -> str:
     return STATUS_OK
 
 
-def current_month(now: datetime, tz: ZoneInfo) -> str:
+def current_month(now: datetime, tz: tzinfo) -> str:
     """Return the current local month key."""
     return month_of(now, tz)
 

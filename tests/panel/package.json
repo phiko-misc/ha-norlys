@@ -1,0 +1,11 @@
+{
+  "name": "norlys-charging-panel-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "jsdom": "31.3.0"
+  }
+}

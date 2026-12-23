@@ -3,6 +3,15 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The history panel could show the wrong month, or one account's figures under another
+  account's name, when you chose another month or account before a slow answer had arrived.
+- After a change of a session's package coverage, the month table in the panel kept showing the
+  old amounts until the panel was reloaded.
+
 ## [0.2.1] – 2026-12-23
 
 ### Added

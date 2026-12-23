@@ -9,3 +9,4 @@ venv/
 *.sqlite3-journal
 .ruff_cache/
 .mypy_cache/
+node_modules/

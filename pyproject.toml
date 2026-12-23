@@ -5,6 +5,19 @@ testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-p no:cacheprovider"
 
+[tool.mypy]
+python_version = "3.14"
+packages = ["custom_components.norlys_public_charging"]
+strict = true
+# Home Assistant re-exports names from its packages without listing them.
+implicit_reexport = true
+
+# Home Assistant has replaced voluptuous with probatio in its type hints, but
+# older supported versions still use voluptuous. Its schemas are not checked.
+[[tool.mypy.overrides]]
+module = "voluptuous.*"
+follow_imports = "skip"
+
 [tool.ruff]
 target-version = "py314"
 line-length = 100

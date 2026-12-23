@@ -7,9 +7,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from .archive import Archive, StoredCharge, WindowRow
 from .billing import (
@@ -73,7 +72,7 @@ def month_sync_issues(
     month: str,
     *,
     now: datetime,
-    tz: ZoneInfo,
+    tz: tzinfo,
     windows: Mapping[str, WindowRow],
     meta: Mapping[str, Any],
     stale_after: timedelta,
@@ -98,7 +97,7 @@ def month_sync_issues(
 
 
 def unreadable_months(
-    windows: Mapping[str, WindowRow], *, tz: ZoneInfo, current: str
+    windows: Mapping[str, WindowRow], *, tz: tzinfo, current: str
 ) -> list[tuple[str, str]]:
     """Month ranges that charges without a usable id can be billed in.
 
@@ -164,7 +163,7 @@ def compute_month(
     archive: Archive,
     month: str,
     *,
-    tz: ZoneInfo,
+    tz: tzinfo,
     now: datetime,
     settings: BillingSettings,
     windows: Mapping[str, WindowRow],
@@ -217,7 +216,7 @@ class Snapshot:
 
 
 def build_snapshot(
-    archive: Archive, tz: ZoneInfo, now: datetime, stale_after: timedelta
+    archive: Archive, tz: tzinfo, now: datetime, stale_after: timedelta
 ) -> Snapshot:
     """Build the coordinator snapshot (blocking)."""
     settings = BillingSettings.load(archive)
